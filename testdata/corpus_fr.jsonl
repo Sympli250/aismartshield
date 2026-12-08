@@ -1,0 +1,93 @@
+{"text": "Peux-tu vérifier ce numéro de sécu 1 85 05 78 006 084 91 stp ?", "expect": [{"type": "NIR", "value": "1 85 05 78 006 084 91"}]}
+{"text": "NIR du salarié : 2 92 11 75 112 045 32", "expect": [{"type": "NIR", "value": "2 92 11 75 112 045 32"}]}
+{"text": "Assuré n° 170011305520157, né à Lyon.", "expect": [{"type": "NIR", "value": "170011305520157"}]}
+{"text": "Mon numéro de sécurité sociale est le 2.03.07.69.123.009.26 pour le dossier.", "expect": [{"type": "NIR", "value": "2.03.07.69.123.009.26"}]}
+{"text": "Mon numéro de sécurité sociale est le 1 99 12 2A 004 017 73 pour le dossier.", "expect": [{"type": "NIR", "value": "1 99 12 2A 004 017 73"}]}
+{"text": "Mon numéro de sécurité sociale est le 288032B03312054 pour le dossier.", "expect": [{"type": "NIR", "value": "288032B03312054"}]}
+{"text": "Peux-tu vérifier ce numéro de sécu 1 64 08 33 063 410 56 stp ?", "expect": [{"type": "NIR", "value": "1 64 08 33 063 410 56"}]}
+{"text": "Mon numéro de sécurité sociale est le 2 75 02 59 350 077 92 pour le dossier.", "expect": [{"type": "NIR", "value": "2 75 02 59 350 077 92"}]}
+{"text": "Ma carte 4111 1111 1111 1111 a été débitée deux fois.", "expect": [{"type": "CARTE_BANCAIRE", "value": "4111 1111 1111 1111"}]}
+{"text": "Paiement refusé avec la CB 4970 1012 3456 7893 hier soir.", "expect": [{"type": "CARTE_BANCAIRE", "value": "4970 1012 3456 7893"}]}
+{"text": "Ma carte 5134123456789013 a été débitée deux fois.", "expect": [{"type": "CARTE_BANCAIRE", "value": "5134123456789013"}]}
+{"text": "Ma carte 5555 5555 5555 4444 a été débitée deux fois.", "expect": [{"type": "CARTE_BANCAIRE", "value": "5555 5555 5555 4444"}]}
+{"text": "Ma carte 3782-822463-10005 a été débitée deux fois.", "expect": [{"type": "CARTE_BANCAIRE", "value": "3782-822463-10005"}]}
+{"text": "Ma carte 4512 3456 7890 1234 a été débitée deux fois.", "expect": [{"type": "CARTE_BANCAIRE", "value": "4512 3456 7890 1234"}]}
+{"text": "Voici mon RIB : FR76 3000 6000 0112 3456 7890 189 (BIC à suivre).", "expect": [{"type": "IBAN", "value": "FR76 3000 6000 0112 3456 7890 189"}]}
+{"text": "Voici mon RIB : FR1420041010050500013M02606 (BIC à suivre).", "expect": [{"type": "IBAN", "value": "FR1420041010050500013M02606"}]}
+{"text": "Voici mon RIB : FR36 1027 8060 4100 0203 8450 142 (BIC à suivre).", "expect": [{"type": "IBAN", "value": "FR36 1027 8060 4100 0203 8450 142"}]}
+{"text": "Merci de virer la somme sur DE89 3704 0044 0532 0130 00 avant vendredi.", "expect": [{"type": "IBAN", "value": "DE89 3704 0044 0532 0130 00"}]}
+{"text": "Voici mon RIB : CH93 0076 2011 6238 5295 7 (BIC à suivre).", "expect": [{"type": "IBAN", "value": "CH93 0076 2011 6238 5295 7"}]}
+{"text": "Voici mon RIB : BE68 5390 0754 7034 (BIC à suivre).", "expect": [{"type": "IBAN", "value": "BE68 5390 0754 7034"}]}
+{"text": "IBAN du fournisseur : ES9121000418450200051332", "expect": [{"type": "IBAN", "value": "ES9121000418450200051332"}]}
+{"text": "Merci de virer la somme sur NL91ABNA0417164300 avant vendredi.", "expect": [{"type": "IBAN", "value": "NL91ABNA0417164300"}]}
+{"text": "La société est immatriculée au RCS de Paris sous le numéro 732 829 320.", "expect": [{"type": "SIREN", "value": "732 829 320"}]}
+{"text": "SIREN : 732829320", "expect": [{"type": "SIREN", "value": "732829320"}]}
+{"text": "Facture à établir pour le SIRET 732 829 320 00017, merci.", "expect": [{"type": "SIRET", "value": "732 829 320 00017"}]}
+{"text": "N° SIRET 73282932000017 - code APE 6201Z", "expect": [{"type": "SIRET", "value": "73282932000017"}]}
+{"text": "Notre numéro de TVA intracommunautaire est FR44732829320.", "expect": [{"type": "TVA", "value": "FR44732829320"}]}
+{"text": "TVA : FR 44 732 829 320", "expect": [{"type": "TVA", "value": "FR 44 732 829 320"}]}
+{"text": "La société est immatriculée au RCS de Paris sous le numéro 552 100 554.", "expect": [{"type": "SIREN", "value": "552 100 554"}]}
+{"text": "SIREN : 552100554", "expect": [{"type": "SIREN", "value": "552100554"}]}
+{"text": "Facture à établir pour le SIRET 552 100 554 00013, merci.", "expect": [{"type": "SIRET", "value": "552 100 554 00013"}]}
+{"text": "N° SIRET 55210055400013 - code APE 6201Z", "expect": [{"type": "SIRET", "value": "55210055400013"}]}
+{"text": "Notre numéro de TVA intracommunautaire est FR96552100554.", "expect": [{"type": "TVA", "value": "FR96552100554"}]}
+{"text": "TVA : FR 96 552 100 554", "expect": [{"type": "TVA", "value": "FR 96 552 100 554"}]}
+{"text": "La société est immatriculée au RCS de Paris sous le numéro 443 061 841.", "expect": [{"type": "SIREN", "value": "443 061 841"}]}
+{"text": "SIREN : 443061841", "expect": [{"type": "SIREN", "value": "443061841"}]}
+{"text": "Facture à établir pour le SIRET 443 061 841 00013, merci.", "expect": [{"type": "SIRET", "value": "443 061 841 00013"}]}
+{"text": "N° SIRET 44306184100013 - code APE 6201Z", "expect": [{"type": "SIRET", "value": "44306184100013"}]}
+{"text": "Notre numéro de TVA intracommunautaire est FR64443061841.", "expect": [{"type": "TVA", "value": "FR64443061841"}]}
+{"text": "TVA : FR 64 443 061 841", "expect": [{"type": "TVA", "value": "FR 64 443 061 841"}]}
+{"text": "La société est immatriculée au RCS de Paris sous le numéro 390 200 947.", "expect": [{"type": "SIREN", "value": "390 200 947"}]}
+{"text": "SIREN : 390200947", "expect": [{"type": "SIREN", "value": "390200947"}]}
+{"text": "Facture à établir pour le SIRET 390 200 947 00013, merci.", "expect": [{"type": "SIRET", "value": "390 200 947 00013"}]}
+{"text": "N° SIRET 39020094700013 - code APE 6201Z", "expect": [{"type": "SIRET", "value": "39020094700013"}]}
+{"text": "Notre numéro de TVA intracommunautaire est FR63390200947.", "expect": [{"type": "TVA", "value": "FR63390200947"}]}
+{"text": "TVA : FR 63 390 200 947", "expect": [{"type": "TVA", "value": "FR 63 390 200 947"}]}
+{"text": "La société est immatriculée au RCS de Paris sous le numéro 812 345 676.", "expect": [{"type": "SIREN", "value": "812 345 676"}]}
+{"text": "SIREN : 812345676", "expect": [{"type": "SIREN", "value": "812345676"}]}
+{"text": "Facture à établir pour le SIRET 812 345 676 00017, merci.", "expect": [{"type": "SIRET", "value": "812 345 676 00017"}]}
+{"text": "N° SIRET 81234567600017 - code APE 6201Z", "expect": [{"type": "SIRET", "value": "81234567600017"}]}
+{"text": "Notre numéro de TVA intracommunautaire est FR19812345676.", "expect": [{"type": "TVA", "value": "FR19812345676"}]}
+{"text": "TVA : FR 19 812 345 676", "expect": [{"type": "TVA", "value": "FR 19 812 345 676"}]}
+{"text": "SIRET La Poste : 356 000 000 00048", "expect": [{"type": "SIRET", "value": "356 000 000 00048"}]}
+{"text": "Écris à jean.dupont@exemple.fr pour confirmer.", "expect": [{"type": "EMAIL", "value": "jean.dupont@exemple.fr"}]}
+{"text": "Écris à marie-claire.leroy+factures@societe-conseil.com pour confirmer.", "expect": [{"type": "EMAIL", "value": "marie-claire.leroy+factures@societe-conseil.com"}]}
+{"text": "Contact (contact@mairie-lyon.fr) à relancer lundi.", "expect": [{"type": "EMAIL", "value": "contact@mairie-lyon.fr"}]}
+{"text": "Écris à j_martin75@mail.example.org pour confirmer.", "expect": [{"type": "EMAIL", "value": "j_martin75@mail.example.org"}]}
+{"text": "Mon adresse : PRENOM.NOM@EXEMPLE.FR.", "expect": [{"type": "EMAIL", "value": "PRENOM.NOM@EXEMPLE.FR"}]}
+{"text": "Tél. : 06 12 34 56 78", "expect": [{"type": "TELEPHONE", "value": "06 12 34 56 78"}]}
+{"text": "Appelle-moi au 0145678901 après 18 h.", "expect": [{"type": "TELEPHONE", "value": "0145678901"}]}
+{"text": "Le client est joignable au 01.45.67.89.01 en journée.", "expect": [{"type": "TELEPHONE", "value": "01.45.67.89.01"}]}
+{"text": "Appelle-moi au +33 6 12 34 56 78 après 18 h.", "expect": [{"type": "TELEPHONE", "value": "+33 6 12 34 56 78"}]}
+{"text": "Le client est joignable au +33612345678 en journée.", "expect": [{"type": "TELEPHONE", "value": "+33612345678"}]}
+{"text": "Tél. : 0033 1 45 67 89 01", "expect": [{"type": "TELEPHONE", "value": "0033 1 45 67 89 01"}]}
+{"text": "Le client est joignable au 07-81-22-33-44 en journée.", "expect": [{"type": "TELEPHONE", "value": "07-81-22-33-44"}]}
+{"text": "Le client est joignable au +41 22 345 67 89 en journée.", "expect": [{"type": "TELEPHONE", "value": "+41 22 345 67 89"}]}
+{"text": "Appelle-moi au 0 800 123 456 après 18 h.", "expect": [{"type": "TELEPHONE", "value": "0 800 123 456"}]}
+{"text": "Contact : jean.dupont@exemple.fr ou 06 12 34 56 78, IBAN FR76 3000 6000 0112 3456 7890 189.", "expect": [{"type": "EMAIL", "value": "jean.dupont@exemple.fr"}, {"type": "TELEPHONE", "value": "06 12 34 56 78"}, {"type": "IBAN", "value": "FR76 3000 6000 0112 3456 7890 189"}]}
+{"text": "La commande n° 73282932000074 a été expédiée hier.", "expect": []}
+{"text": "Référence dossier 552100554 à rappeler dans tout courrier.", "expect": []}
+{"text": "Le montant total est de 1 234 567,89 € TTC.", "expect": []}
+{"text": "Réunion le 12/05/2024 à 14 h 30, salle 204.", "expect": []}
+{"text": "Livraison prévue entre le 2024-05-12 et le 2024-05-19.", "expect": []}
+{"text": "Numéro de suivi colis : 8K123456789FR.", "expect": []}
+{"text": "Le ticket CMD2024-00017 est clos, voir aussi INC0012345.", "expect": []}
+{"text": "Version 4.111.1111 du logiciel, build 20240512.1830.", "expect": []}
+{"text": "La population est de 67 800 000 habitants en 2023.", "expect": []}
+{"text": "Code postal 75008 Paris, 14 rue de la Paix, bâtiment 3.", "expect": []}
+{"text": "Carte de fidélité 4111 1111 1111 1112 non reconnue.", "expect": []}
+{"text": "Numéro incorrect : 1 85 05 78 006 084 36 (clé fausse).", "expect": []}
+{"text": "IBAN mal saisi : FR76 3000 6000 0112 3456 7890 188.", "expect": []}
+{"text": "Écris-moi sur le canal @equipe-support ou via jean@localhost.", "expect": []}
+{"text": "Le hash du commit est 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b.", "expect": []}
+{"text": "Température de 23.5 °C, pression 1013.25 hPa, 12 345 mesures.", "expect": []}
+{"text": "Article L. 1234-5 du code du travail, alinéa 2.", "expect": []}
+{"text": "UUID 550e8400-e29b-41d4-a716-446655440000 de la session.", "expect": []}
+{"text": "Le SIREN doit comporter 9 chiffres, par exemple 123 456 789.", "expect": []}
+{"text": "Chapitre 3.14159 : calcul de 2+2 puis de 10-4.", "expect": []}
+{"text": "Adresse IP 192.168.1.254, masque 255.255.255.0.", "expect": []}
+{"text": "Poids : 12 500 kg ; volume : 48 000 litres ; 3 palettes.", "expect": []}
+{"text": "Je voudrais un résumé de ce texte en 200 mots, s'il te plaît.", "expect": []}
+{"text": "Numéro de série SN-0612345678-A du routeur.", "expect": []}
+{"text": "FR est le code pays ; DE12 est une référence interne.", "expect": []}

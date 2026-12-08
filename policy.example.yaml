@@ -1,0 +1,63 @@
+# AI Smart Shield : politique d'exemple.
+# Copiez ce fichier en policy.yaml et adaptez-le.
+
+listen: ":4100"
+
+# Le service de modèles protégé : LiteLLM ou toute API compatible OpenAI.
+upstream: "http://litellm:4000"
+
+# Si l'analyse échoue : closed refuse la requête, open la transmet et le note.
+fail_mode: closed
+
+# Score minimal d'une détection (0 à 1).
+min_score: 0.6
+
+# En-têtes qui nomment l'utilisateur et l'instance d'origine. N'acceptez ces
+# en-têtes que d'appelants de confiance.
+user_headers: [X-AISS-User]
+instance_headers: [X-AISS-Instance]
+
+# Zone d'hébergement de chaque modèle (* remplace n'importe quelle suite).
+zones:
+  - zone: ch
+    models: ["infomaniak/*", "swiss-*"]
+  - zone: ue
+    models: ["mistral-*", "mistral/*", "scaleway/*"]
+default_zone: hors_ue
+
+# Modèle vers lequel l'action « route » envoie la requête.
+sovereign_model: "mistral-large-latest"
+
+# Ajoute une consigne demandant au modèle de recopier les jetons tels quels.
+pseudonym_hint: true
+
+# Actions : log, mask, pseudonymize, route, block.
+# Une règle est une action, ou une action par zone (default = les autres).
+# Catégories : NIR, CARTE_BANCAIRE, IBAN, SIREN, SIRET, TVA, EMAIL,
+# TELEPHONE, SECRET, DICTIONNAIRE. Sans règle, une catégorie est journalisée.
+policies:
+  default:
+    rules:
+      SECRET: mask
+      NIR: block
+      CARTE_BANCAIRE: block
+      IBAN: { ch: log, ue: log, default: pseudonymize }
+      EMAIL: { ch: log, ue: log, default: pseudonymize }
+      TELEPHONE: { ch: log, ue: log, default: pseudonymize }
+      SIREN: log
+      SIRET: log
+      TVA: log
+      DICTIONNAIRE: block
+    dictionary:
+      - "Diffusion restreinte"
+
+  # Phase d'observation : tout passe, tout est journalisé, sauf les secrets.
+  observation:
+    rules:
+      SECRET: mask
+
+# Une instance peut avoir son propre service de modèles et sa politique.
+instances:
+  preprod:
+    upstream: "http://preprod-litellm:4000"
+    policy: observation
