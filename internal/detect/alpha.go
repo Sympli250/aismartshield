@@ -1,6 +1,10 @@
 package detect
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
 
 // ibanLen gives the IBAN length of each supported country.
 var ibanLen = map[string]int{
@@ -141,8 +145,17 @@ func scanEmails(s string, ms []Match) []Match {
 		at := pos + k
 		pos = at + 1
 		a := at
-		for a > 0 && isLocalChar(s[a-1]) {
-			a--
+		for a > 0 {
+			if isLocalChar(s[a-1]) {
+				a--
+				continue
+			}
+			// accented letters: rené.dupont@exemple.fr
+			if r, size := utf8.DecodeLastRuneInString(s[:a]); r != utf8.RuneError && size > 1 && unicode.IsLetter(r) {
+				a -= size
+				continue
+			}
+			break
 		}
 		for a < at && (s[a] == '.' || s[a] == '-') {
 			a++

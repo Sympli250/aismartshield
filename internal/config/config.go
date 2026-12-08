@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -42,7 +41,9 @@ func (r *Rule) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// For returns the action of the rule in a zone.
+// For returns the action of the rule in a zone. A rule that names zones but
+// neither this one nor "default" fails closed: the strictest action it lists
+// applies, so a missing key can never relax a block into a log.
 func (r Rule) For(zone string) Action {
 	if a, ok := r[zone]; ok {
 		return a
@@ -50,8 +51,28 @@ func (r Rule) For(zone string) Action {
 	if a, ok := r["default"]; ok {
 		return a
 	}
-	return Log
+	strict := Log
+	for _, a := range r {
+		strict = Stricter(strict, a)
+	}
+	return strict
 }
+
+// rank orders the actions from the most permissive to the strictest. Route
+// sends the request elsewhere but lets the value through, so it ranks below
+// the actions that change or stop the value.
+var rank = map[Action]int{Log: 0, Route: 1, Pseudonymize: 2, Mask: 3, Block: 4}
+
+// Stricter returns the stricter of two actions.
+func Stricter(a, b Action) Action {
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
+// Rank exposes the strictness of an action (higher is stricter).
+func Rank(a Action) int { return rank[a] }
 
 // Policy is the set of rules of an organisation.
 type Policy struct {
@@ -78,7 +99,15 @@ type Zone struct {
 type Instance struct {
 	Upstream string `yaml:"upstream"`
 	Policy   string `yaml:"policy"`
+	// KeyEnv names an environment variable holding the key this instance
+	// must present in X-AISS-Instance-Key. Without it, the instance header
+	// alone selects the policy: expose the proxy to trusted callers only.
+	KeyEnv string `yaml:"key_env"`
+	key    string
 }
+
+// Key returns the key the instance must present, or "" if none.
+func (i *Instance) Key() string { return i.key }
 
 // Config is the whole policy file.
 type Config struct {
@@ -133,6 +162,12 @@ func Parse(data []byte) (*Config, error) {
 	if c.MaxBodyMB == 0 {
 		c.MaxBodyMB = 32
 	}
+	if c.MinScore < 0 || c.MinScore > 1 {
+		return nil, fmt.Errorf("min_score : %v hors de l'intervalle ]0, 1]", c.MinScore)
+	}
+	if c.MaxBodyMB < 0 {
+		return nil, fmt.Errorf("max_body_mb : %d doit être positif", c.MaxBodyMB)
+	}
 	if c.DefaultZone == "" {
 		c.DefaultZone = "hors_ue"
 	}
@@ -141,6 +176,14 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if len(c.InstanceHeaders) == 0 {
 		c.InstanceHeaders = []string{"X-AISS-Instance"}
+	}
+	for name, in := range c.Instances {
+		if in == nil || in.KeyEnv == "" {
+			continue
+		}
+		if in.key = os.Getenv(in.KeyEnv); in.key == "" {
+			return nil, fmt.Errorf("instances.%s.key_env : la variable %s est vide", name, in.KeyEnv)
+		}
 	}
 	return c, c.validate()
 }
@@ -151,6 +194,18 @@ func (c *Config) validate() error {
 	}
 	if err := checkURL("upstream", c.Upstream); err != nil {
 		return err
+	}
+	zones := map[string]bool{"default": true, c.DefaultZone: true}
+	for i, z := range c.Zones {
+		if z.Zone == "" {
+			return fmt.Errorf("zones[%d] : nom de zone manquant", i)
+		}
+		zones[z.Zone] = true
+		for _, pat := range z.Models {
+			if strings.TrimSpace(pat) == "" || strings.ContainsAny(pat, "[]\\") {
+				return fmt.Errorf("zones.%s : motif « %s » invalide (seuls * et ? sont permis)", z.Zone, pat)
+			}
+		}
 	}
 	if c.Policies["default"] == nil {
 		return fmt.Errorf("policies : la politique « default » est obligatoire")
@@ -164,6 +219,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("policies.%s : catégorie « %s » inconnue", name, cat)
 			}
 			for zone, a := range rule {
+				if !zones[zone] {
+					return fmt.Errorf("policies.%s.%s : zone « %s » inconnue (déclarez-la dans zones ou utilisez default)", name, cat, zone)
+				}
 				switch a {
 				case Log, Mask, Pseudonymize, Block:
 				case Route:
@@ -204,12 +262,40 @@ func checkURL(field, raw string) error {
 func (c *Config) ZoneOf(model string) string {
 	for _, z := range c.Zones {
 		for _, pat := range z.Models {
-			if ok, _ := path.Match(pat, model); ok {
+			if glob(pat, model) {
 				return z.Zone
 			}
 		}
 	}
 	return c.DefaultZone
+}
+
+// glob matches a model name against a pattern where * stands for any run of
+// characters, including "/" (infomaniak/* covers infomaniak/org/model), and
+// ? for one character. The comparison ignores ASCII case.
+func glob(pat, name string) bool {
+	pat, name = strings.ToLower(pat), strings.ToLower(name)
+	p, n, star, mark := 0, 0, -1, 0
+	for n < len(name) {
+		switch {
+		case p < len(pat) && (pat[p] == '?' || pat[p] == name[n]):
+			p++
+			n++
+		case p < len(pat) && pat[p] == '*':
+			star, mark = p, n
+			p++
+		case star >= 0:
+			p = star + 1
+			mark++
+			n = mark
+		default:
+			return false
+		}
+	}
+	for p < len(pat) && pat[p] == '*' {
+		p++
+	}
+	return p == len(pat)
 }
 
 // Hint reports whether the proxy tells the model to copy tokens unchanged.

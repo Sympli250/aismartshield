@@ -42,7 +42,7 @@ le pseudonymiser ailleurs.
 
 ## Démarrage
 
-Il faut Go 1.23 ou plus récent.
+Il faut Go 1.27 ou plus récent (voir `go.mod`).
 
 ```bash
 git clone https://github.com/Sympli250/aismartshield
@@ -105,19 +105,37 @@ service de modèles s'il en a un à lui.
 
 ## Fonctionnement
 
-**Routes analysées** : `/v1/chat/completions` (messages, résultats d'outils,
-arguments des appels d'outils), `/v1/completions`, `/v1/embeddings` et
-`/v1/images/generations`. Les autres routes sont relayées telles quelles et
-notées dans le journal.
+**Ce qui est analysé.** Tout corps de requête qui se lit comme du JSON, sur
+toutes les routes, quel que soit l'en-tête `Content-Type` : chaque chaîne du
+document est analysée, sauf quelques champs techniques (`model`, `role`,
+`type`, identifiants, données binaires `data:`). Les routes de modèles
+(`/chat/completions`, `/completions`, `/embeddings`, `/images/generations`,
+`/responses`, `/messages`) sont reconnues même avec une barre oblique finale
+ou un chemin encodé. Sur ces routes, un corps illisible suit le mode d'échec
+(`fail_mode`) ; sur les autres routes (envoi de fichiers, audio), il est
+relayé et noté `unanalyzed` dans le journal.
+
+**Règles et routage.** Chaque détection reçoit l'action de sa catégorie dans
+la zone du modèle demandé. Si une détection demande `route`, la requête part
+vers le modèle souverain et chaque détection reçoit l'action la plus stricte
+entre les deux zones : un routage ne relâche jamais une autre règle. `route`
+devient `block` sur les embeddings et les images. Une règle qui cite des
+zones sans la zone visée ni `default` applique l'action la plus stricte
+qu'elle cite. Deux détections qui se chevauchent sont départagées par la
+sévérité de leur action. Chaque valeur est comptée une fois, sous l'action
+appliquée.
 
 **Pseudonymisation sans état.** Les jetons sont numérotés dans l'ordre
 d'apparition. Comme chaque requête contient toute la conversation, la même
 valeur reçoit le même jeton à chaque tour, et le proxy ne garde rien en
 mémoire entre deux requêtes. Plusieurs répliques fonctionnent sans partage.
 
-**Streaming.** Les événements sont relayés au fil de l'eau. Seule la fin
-d'un texte qui peut être le début d'un jeton (`[EMA`) attend l'événement
-suivant.
+**Restitution.** Les jetons sont remis dans toutes les réponses : JSON
+(arguments d'outils compris, réencodés pour rester valides), texte brut et
+streaming. Dans un flux de chat, seule la fin d'un texte qui peut être le
+début d'un jeton (`[EMA`) attend l'événement suivant ; dans les flux des API
+`/responses` et `/messages`, un jeton coupé entre deux événements n'est pas
+recollé.
 
 **Réponses.** Deux en-têtes disent ce qui a été fait : `X-AISS-Actions`
 (par exemple `mask,pseudonymize`) et `X-AISS-Routed-Model`.
@@ -168,7 +186,9 @@ petit, et ses résultats ne valent que pour lui. Ajoutez-y vos cas.
   seulement.
 - Pas encore de demande de confirmation à l'utilisateur, ni d'API
   d'administration.
-- Les en-têtes `X-AISS-User` et `X-AISS-Instance` sont crus tels quels :
+- L'en-tête `X-AISS-User` est cru tel quel, et `X-AISS-Instance` aussi pour
+  une instance sans clé : déclarez `key_env` sur chaque instance (la clé est
+  alors exigée dans `X-AISS-Instance-Key` et retirée avant le relais), et
   n'exposez le proxy qu'à des appelants de confiance.
 
 Un pare-feu de données réduit les fuites accidentelles. Il n'arrête pas une

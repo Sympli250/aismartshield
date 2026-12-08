@@ -70,7 +70,14 @@ func New(dictionary []string) *Engine {
 }
 
 // Scan returns the sensitive values of s, sorted by position, without overlap.
+// Overlaps are settled by the detectors' own priority.
 func (e *Engine) Scan(s string) []Match {
+	return resolve(e.ScanAll(s))
+}
+
+// ScanAll returns every candidate of s, overlapping ones included, so that
+// the caller can settle overlaps with Resolve and its own ranking.
+func (e *Engine) ScanAll(s string) []Match {
 	if len(s) < 6 {
 		return nil
 	}
@@ -90,7 +97,7 @@ func (e *Engine) Scan(s string) []Match {
 			pos += i + len(t)
 		}
 	}
-	return resolve(ms)
+	return ms
 }
 
 // priority decides which match survives when two overlap.
@@ -106,16 +113,30 @@ func priority(t Type) int {
 	return 1
 }
 
-func resolve(ms []Match) []Match {
+func resolve(ms []Match) []Match { return Resolve(ms, nil) }
+
+// Resolve sorts matches by position and removes overlaps. When two matches
+// overlap, the one whose type ranks higher wins; rank may be nil, and ties
+// fall back on the detectors' priority. A higher-ranked match that starts
+// inside a kept one replaces it, so a strict category is never swallowed by
+// a lax one.
+func Resolve(ms []Match, rank func(Type) int) []Match {
 	if len(ms) < 2 {
 		return ms
+	}
+	score := func(t Type) int {
+		r := 0
+		if rank != nil {
+			r = rank(t)
+		}
+		return r*10 + priority(t)
 	}
 	sort.Slice(ms, func(i, j int) bool {
 		a, b := ms[i], ms[j]
 		if a.Start != b.Start {
 			return a.Start < b.Start
 		}
-		if pa, pb := priority(a.Type), priority(b.Type); pa != pb {
+		if pa, pb := score(a.Type), score(b.Type); pa != pb {
 			return pa > pb
 		}
 		return a.End > b.End
@@ -127,7 +148,7 @@ func resolve(ms []Match) []Match {
 			out = append(out, m)
 			continue
 		}
-		if priority(m.Type) > priority(last.Type) {
+		if score(m.Type) > score(last.Type) {
 			*last = m
 		}
 	}
@@ -187,14 +208,20 @@ func letterAt(s string, i int) bool {
 	return unicode.IsLetter(r)
 }
 
-// sepLen returns the byte length of a single digit separator at offset i:
-// space, dot, dash, no-break space or narrow no-break space. Zero if none.
+// sepLen returns the byte length of a digit separator at offset i: one or
+// two spaces or tabs (copies from a spreadsheet or a PDF), a dot, a dash, a
+// no-break space or a narrow no-break space. Zero if none.
 func sepLen(s string, i int) int {
 	if i >= len(s) {
 		return 0
 	}
 	switch s[i] {
-	case ' ', '.', '-':
+	case ' ', '\t':
+		if i+1 < len(s) && (s[i+1] == ' ' || s[i+1] == '\t') {
+			return 2
+		}
+		return 1
+	case '.', '-':
 		return 1
 	case 0xC2:
 		if i+1 < len(s) && s[i+1] == 0xA0 {

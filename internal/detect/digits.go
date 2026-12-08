@@ -1,60 +1,111 @@
 package detect
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // group is one run of consecutive digits inside a number written in groups.
 type group struct{ start, end int }
 
-const maxGroups = 24
+// identifierLabels may be glued to the number they introduce: NIR185057800608491.
+var identifierLabels = []string{"nir", "nss", "num", "siret", "siren", "tva", "iban", "cb", "no"}
+
+// gluedLabel reports whether the word that ends at offset i is one of the
+// identifier labels.
+func gluedLabel(low string, i int) bool {
+	a := i
+	for a > 0 && isAlpha(low[a-1]) {
+		a--
+	}
+	if a > 0 && (isDigit(low[a-1]) || low[a-1] == '_' || low[a-1] >= utf8.RuneSelf) {
+		return false
+	}
+	w := low[a:i]
+	for _, l := range identifierLabels {
+		if w == l {
+			return true
+		}
+	}
+	return false
+}
+
+// trunkZero returns the length of a French trunk prefix "(0)" written after
+// the country code, as in "+33 (0)6 12 34 56 78": optional space, "(0)",
+// optional space, then a digit. Zero if none.
+func trunkZero(s string, j int) int {
+	k := j
+	if k < len(s) && s[k] == ' ' {
+		k++
+	}
+	if k+3 > len(s) || s[k:k+3] != "(0)" {
+		return 0
+	}
+	k += 3
+	if k < len(s) && s[k] == ' ' {
+		k++
+	}
+	if k < len(s) && isDigit(s[k]) {
+		return k - j
+	}
+	return 0
+}
 
 // scanDigits finds NIR, card, SIRET, SIREN and phone numbers. It reads each
-// number as groups of digits joined by single separators, so that
+// number as groups of digits joined by short separators, so that
 // "1 85 05 78 006 084 91" and "185057800608491" are the same candidate.
+//
+// A group glued to a word (CMD2024, A12, 3DS, 9h) is not part of an
+// identifier: only that first or last group is dropped, and the other groups
+// are still classified. Labels such as NIR or SIRET may be glued to the
+// number they introduce.
 func scanDigits(s, low string, ms []Match) []Match {
 	n := len(s)
+	groups := make([]group, 0, 32)
 	for i := 0; i < n; {
 		if !isDigit(s[i]) {
 			i++
 			continue
 		}
-		// A number glued to a word (CMD2024, v2) is not an identifier.
-		glued := letterBefore(s, i)
-		var groups [maxGroups]group
-		ng, j := 0, i
+		plus := i > 0 && s[i-1] == '+'
+		groups = groups[:0]
+		j := i
 		for {
 			gs := j
 			for j < n && isDigit(s[j]) {
 				j++
 			}
-			if ng < maxGroups {
-				groups[ng] = group{gs, j}
-				ng++
-			}
+			groups = append(groups, group{gs, j})
 			if k := sepLen(s, j); k > 0 && j+k < n && isDigit(s[j+k]) {
 				j += k
 				continue
 			}
+			if plus && len(groups) == 1 {
+				if k := trunkZero(s, j); k > 0 {
+					j += k
+					continue
+				}
+			}
 			break
 		}
 		end := j
-		if glued {
-			i = end
-			continue
+		first := 0
+		if letterBefore(s, i) && !gluedLabel(low, i) {
+			first = 1
 		}
-		if end < n && (s[end]|0x20 == 'a' || s[end]|0x20 == 'b') {
+		if first == 0 && end < n && (s[end]|0x20 == 'a' || s[end]|0x20 == 'b') {
 			if e := corsicanNIR(s, i); e > 0 {
 				ms = append(ms, Match{Type: NIR, Start: i, End: e, Score: 0.99})
 				i = e
 				continue
 			}
 		}
+		last := len(groups)
 		if letterAt(s, end) {
-			i = end
-			continue
+			last--
 		}
-		plus := i > 0 && s[i-1] == '+'
-		for g := 0; g < ng; {
-			m, used := classify(s, low, groups[g:ng], plus && g == 0, g == 0)
+		for g := first; g < last; {
+			m, used := classify(s, low, groups[g:last], plus && g == 0, g == 0)
 			if used == 0 {
 				g++
 				continue
@@ -242,23 +293,90 @@ func corsicanNIR(s string, i int) int {
 	return j
 }
 
-var companyWords = []string{"siret", "siren", "rcs", "r.c.s", "kbis", "immatricul", "tva"}
+// companyWords name a company number. Short words must stand alone (a plural
+// s is allowed); the others are prefixes (immatriculation, sociétés).
+var companyWords = []struct {
+	w      string
+	prefix bool
+}{
+	{"siret", false}, {"siren", false}, {"rcs", false}, {"r.c.s", true}, {"kbis", false}, {"tva", false},
+	{"immatricul", true}, {"societe", true}, {"société", true}, {"entreprise", true},
+	{"etablissement", true}, {"établissement", true},
+}
 
-// companyContext reports whether a word naming a company number stands near
-// the span. One 9-digit number in ten passes Luhn by chance, so SIREN and
-// SIRET are only reported with such a word.
+// companyContext reports whether a word naming a company number stands in
+// the same sentence as the span. One 9-digit number in ten passes Luhn by
+// chance, so SIREN and SIRET are only reported with such a word.
 func companyContext(low string, start, end int) bool {
-	a := start - 64
-	if a < 0 {
-		a = 0
+	a := sentenceStart(low, start)
+	b := sentenceEnd(low, end)
+	return hasCompanyWord(low[a:start]) || hasCompanyWord(low[end:b])
+}
+
+const maxSentence = 240
+
+// sentenceStart returns the start of the sentence that holds offset i, at
+// most maxSentence bytes back. A dot ends a sentence only after a word of two
+// characters or more and before a space, so "R.C.S. Paris" stays one phrase.
+func sentenceStart(low string, i int) int {
+	limit := i - maxSentence
+	if limit < 0 {
+		limit = 0
 	}
-	b := end + 24
-	if b > len(low) {
-		b = len(low)
+	for j := i - 1; j > limit; j-- {
+		if sentenceBreak(low, j) {
+			return j + 1
+		}
 	}
-	before, after := low[a:start], low[end:b]
-	for _, w := range companyWords {
-		if strings.Contains(before, w) || strings.Contains(after, w) {
+	return limit
+}
+
+func sentenceEnd(low string, i int) int {
+	limit := i + maxSentence
+	if limit > len(low) {
+		limit = len(low)
+	}
+	for j := i; j < limit; j++ {
+		if sentenceBreak(low, j) {
+			return j
+		}
+	}
+	return limit
+}
+
+func sentenceBreak(low string, j int) bool {
+	switch low[j] {
+	case '\n', ';', '!', '?':
+		return true
+	case '.':
+		if j+1 < len(low) && low[j+1] != ' ' && low[j+1] != '\n' {
+			return false
+		}
+		return j >= 2 && isAlnum(low[j-1]) && isAlnum(low[j-2])
+	}
+	return false
+}
+
+func hasCompanyWord(t string) bool {
+	for _, cw := range companyWords {
+		for pos := 0; ; {
+			k := strings.Index(t[pos:], cw.w)
+			if k < 0 {
+				break
+			}
+			a, b := pos+k, pos+k+len(cw.w)
+			pos = b
+			if a > 0 && (isAlpha(t[a-1]) || t[a-1] >= utf8.RuneSelf) {
+				continue
+			}
+			if !cw.prefix {
+				if b < len(t) && t[b] == 's' {
+					b++
+				}
+				if b < len(t) && (isAlpha(t[b]) || t[b] >= utf8.RuneSelf) {
+					continue
+				}
+			}
 			return true
 		}
 	}

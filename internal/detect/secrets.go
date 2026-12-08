@@ -166,7 +166,9 @@ func scanURLPasswords(s string, ms []Match) []Match {
 		}
 		b := pos + k + 3
 		pos = b
-		colon := -1
+		// The password ends at the LAST '@' of the authority: it may hold
+		// '@' itself (postgres://admin:P@ss@db).
+		colon, at := -1, -1
 		for e := b; e < len(s) && e-b < 256; e++ {
 			c := s[e]
 			if c == ':' && colon < 0 {
@@ -174,15 +176,16 @@ func scanURLPasswords(s string, ms []Match) []Match {
 				continue
 			}
 			if c == '@' {
-				if colon > b && e-colon > 3 {
-					ms = append(ms, Match{Type: Secret, Sub: "MOT_DE_PASSE", Start: colon + 1, End: e, Score: 0.9})
-					pos = e
-				}
-				break
+				at = e
+				continue
 			}
 			if c == '/' || c == ' ' || c == '\n' || c == '\t' || c == '"' || c == '\'' || c == '<' || c == '>' {
 				break
 			}
+		}
+		if colon > b && at > colon+3 {
+			ms = append(ms, Match{Type: Secret, Sub: "MOT_DE_PASSE", Start: colon + 1, End: at, Score: 0.9})
+			pos = at
 		}
 	}
 	return ms

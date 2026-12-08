@@ -42,16 +42,23 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_ = hs.Shutdown(shut)
+		if err := hs.Shutdown(shut); err != nil {
+			log.Printf("arrêt : %v", err)
+		}
 	}()
 	log.Printf("AI Smart Shield écoute sur %s et relaie vers %s", cfg.Listen, cfg.Upstream)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	// ListenAndServe returns as soon as Shutdown starts: wait for the
+	// requests in flight (streams included) before leaving.
+	<-done
 }
 
 // lineWriter flushes after each event, so that the journal is never late.

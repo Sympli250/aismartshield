@@ -90,6 +90,14 @@ func (r *sseReader) line(line []byte) {
 		return
 	}
 	r.last = doc
+	if _, ok := doc["choices"]; !ok {
+		// Not a chat completion chunk (Responses or Messages API): restore
+		// every string of the event. A token split across two such events
+		// is not rejoined.
+		restoreTree(doc, r.m)
+		r.emit(doc, line[len(data):])
+		return
+	}
 	choices, _ := doc["choices"].([]any)
 	for _, c := range choices {
 		choice, ok := c.(map[string]any)

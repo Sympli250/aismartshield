@@ -177,9 +177,10 @@ func TestRouteToSovereignModel(t *testing.T) {
 	if got["model"] != "mistral-large" || resp.Header.Get("X-AISS-Routed-Model") != "mistral-large" {
 		t.Errorf("bascule absente : %s", b.received[0])
 	}
-	// Une fois en zone UE, l'e-mail n'a plus à être pseudonymisé.
-	if !strings.Contains(b.received[0], "jean.dupont@exemple.fr") {
-		t.Errorf("e-mail pseudonymisé malgré la bascule : %s", b.received[0])
+	// Le routage ne relâche jamais une règle : l'e-mail, pseudonymisé hors UE,
+	// le reste après la bascule vers le modèle souverain.
+	if strings.Contains(b.received[0], "jean.dupont@exemple.fr") {
+		t.Errorf("e-mail relâché par la bascule : %s", b.received[0])
 	}
 }
 
@@ -319,7 +320,7 @@ func TestOtherRoutes(t *testing.T) {
 	if resp.StatusCode != 400 {
 		t.Errorf("corps illisible en fail-closed : statut %d", resp.StatusCode)
 	}
-	resp, _ = b.post("/v1/audio/speech", `{"input":"bonjour"}`)
+	resp, _ = b.post("/v1/audio/transcriptions", "--x\r\nfichier binaire\r\n--x--")
 	if resp.StatusCode != 200 || !strings.Contains(b.log.String(), `"event":"unanalyzed"`) {
 		t.Errorf("route non analysée : statut %d", resp.StatusCode)
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -19,19 +21,39 @@ const (
 	kindChat            // /chat/completions
 	kindCompletion      // /completions
 	kindEmbedding       // /embeddings
-	kindImage           // /images/generations
+	kindImage           // /images/generations (edits and variations are multipart)
+	kindResponses       // /responses (OpenAI Responses API)
+	kindMessages        // /messages (Anthropic Messages API)
 )
 
-func kindOf(path string) kind {
+// cleanPath normalises a request path before it is matched: escaped
+// characters are decoded, repeated and trailing slashes are dropped, and
+// dot segments are resolved. "/v1/chat/completions/" and
+// "/v1//chat/completions%2F" are the same route as "/v1/chat/completions".
+func cleanPath(p string) string {
+	if u, err := url.PathUnescape(p); err == nil {
+		p = u
+	}
+	return path.Clean("/" + strings.TrimLeft(p, "/"))
+}
+
+// kindOf names the model route of a path. Every other route is kindNone; its
+// JSON bodies are still analysed, as generic documents.
+func kindOf(p string) kind {
+	p = strings.ToLower(cleanPath(p))
 	switch {
-	case strings.HasSuffix(path, "/chat/completions"):
+	case strings.HasSuffix(p, "/chat/completions"):
 		return kindChat
-	case strings.HasSuffix(path, "/completions"):
+	case strings.HasSuffix(p, "/completions"):
 		return kindCompletion
-	case strings.HasSuffix(path, "/embeddings"):
+	case strings.HasSuffix(p, "/embeddings"):
 		return kindEmbedding
-	case strings.HasSuffix(path, "/images/generations"):
+	case strings.HasSuffix(p, "/images/generations"):
 		return kindImage
+	case strings.HasSuffix(p, "/responses"):
+		return kindResponses
+	case strings.HasSuffix(p, "/messages"):
+		return kindMessages
 	}
 	return kindNone
 }
@@ -65,41 +87,63 @@ type verdict struct {
 }
 
 // analyze applies the policy to a JSON request body.
+//
+// Semantics of the actions, in order:
+//   - each detection gets the action of its category in the zone of the
+//     requested model;
+//   - if any detection asks for route, the request goes to the sovereign
+//     model; every detection then gets the STRICTER of its action in the
+//     original zone and in the sovereign zone, so a route never relaxes
+//     another rule;
+//   - route is refused (block) on embeddings and images, whose target cannot
+//     be swapped for a chat model;
+//   - each detection is counted once, under the action finally applied
+//     (route when the value goes to the sovereign model unchanged).
 func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
-	var doc map[string]any
+	var doc any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("corps JSON illisible : %w", err)
 	}
+	if dec.More() {
+		return nil, fmt.Errorf("corps JSON illisible : plusieurs documents")
+	}
 	v := &verdict{}
-	v.model, _ = doc["model"].(string)
-	v.user, _ = doc["user"].(string)
+	obj, _ := doc.(map[string]any)
+	if obj != nil {
+		v.model, _ = obj["model"].(string)
+		v.user, _ = obj["user"].(string)
+	}
 
-	slots := collect(k, doc)
+	zone := s.cfg.ZoneOf(v.model)
+	// Overlapping detections are settled by the strictness of their action
+	// in this zone, then by the detector's own priority: a protected term
+	// inside an e-mail address is never swallowed by a laxer e-mail rule.
+	strictness := func(t detect.Type) int { return config.Rank(pol.rules.Action(t, zone)) }
+
+	slots := collect(&doc)
 	found := make([][]detect.Match, len(slots))
 	hit := false
 	for i, sl := range slots {
-		ms := pol.engine.Scan(sl.text)
-		keep := ms[:0]
-		for _, m := range ms {
+		all := pol.engine.ScanAll(sl.text)
+		keep := all[:0]
+		for _, m := range all {
 			if m.Score >= s.cfg.MinScore {
 				keep = append(keep, m)
 			}
 		}
-		found[i] = keep
-		hit = hit || len(keep) > 0
+		found[i] = detect.Resolve(keep, strictness)
+		hit = hit || len(found[i]) > 0
 	}
 	if !hit {
 		return v, nil
 	}
 
-	// A route decision changes the target model, hence the zone the other
-	// rules apply to.
-	zone := s.cfg.ZoneOf(v.model)
+	routable := k != kindEmbedding && k != kindImage
 	for i := range slots {
 		for _, m := range found[i] {
-			if pol.rules.Action(m.Type, zone) == config.Route && v.routed == "" {
+			if pol.rules.Action(m.Type, zone) == config.Route && routable && s.cfg.SovereignModel != "" {
 				v.routed = s.cfg.SovereignModel
 			}
 		}
@@ -107,6 +151,24 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 	finalZone := zone
 	if v.routed != "" {
 		finalZone = s.cfg.ZoneOf(v.routed)
+	}
+
+	// effective returns the action applied to a category.
+	effective := func(t detect.Type) config.Action {
+		a := pol.rules.Action(t, zone)
+		if v.routed != "" {
+			a = config.Stricter(a, pol.rules.Action(t, finalZone))
+		}
+		if a == config.Route && !routable {
+			a = config.Block // no sovereign target for this route
+		}
+		if a == config.Route && v.routed == "" {
+			a = config.Block // route asked but no sovereign model configured
+		}
+		if a == config.Pseudonymize && k == kindEmbedding {
+			a = config.Log // a token would distort the vector
+		}
+		return a
 	}
 
 	tallies := map[string]*tally{}
@@ -130,21 +192,7 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 		last := 0
 		for _, m := range found[i] {
 			value := sl.text[m.Start:m.End]
-			a := pol.rules.Action(m.Type, zone)
-			if a == config.Route {
-				// The request leaves for the sovereign model; the value is
-				// then handled as that zone requires.
-				note(m, config.Route, value)
-				a = pol.rules.Action(m.Type, finalZone)
-				if a == config.Route || a == config.Log {
-					continue
-				}
-			} else if v.routed != "" {
-				a = pol.rules.Action(m.Type, finalZone)
-			}
-			if a == config.Pseudonymize && k == kindEmbedding {
-				a = config.Log // a token would distort the vector
-			}
+			a := effective(m.Type)
 			note(m, a, value)
 			var repl string
 			switch a {
@@ -158,7 +206,7 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 					v.mapper = newMapper()
 				}
 				repl = v.mapper.Token(m.Type, value)
-			default:
+			default: // log, route: the value goes through unchanged
 				continue
 			}
 			b.WriteString(sl.text[last:m.Start])
@@ -186,12 +234,12 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 		v.mapper, v.routed = nil, ""
 		return v, nil
 	}
-	if v.routed != "" {
-		doc["model"] = v.routed
+	if v.routed != "" && obj != nil {
+		obj["model"] = v.routed
 		changed = true
 	}
-	if v.mapper.Len() > 0 && k == kindChat && s.cfg.Hint() {
-		addHint(doc)
+	if v.mapper.Len() > 0 && k == kindChat && s.cfg.Hint() && obj != nil {
+		addHint(obj)
 	}
 	if changed {
 		var out bytes.Buffer
@@ -205,58 +253,50 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 	return v, nil
 }
 
-// collect lists the texts of a request that go to the model.
-func collect(k kind, doc map[string]any) []slot {
+// skipKeys are fields whose strings never carry user text: identifiers,
+// enumerations and binary payloads. Every other string of the request is
+// analysed, whatever the API shape, so a new SDK field is safe by default.
+var skipKeys = map[string]bool{
+	"model": true, "role": true, "type": true, "id": true, "object": true,
+	"tool_call_id": true, "call_id": true, "tool_use_id": true,
+	"stream": true, "finish_reason": true, "stop_reason": true,
+	"encoding_format": true,
+	"voice":           true, "format": true, "quality": true, "size": true, "style": true, "detail": true,
+	"media_type": true, "mime_type": true, "b64_json": true, "data": true,
+	"reasoning_effort": true, "service_tier": true, "tool_choice": true,
+}
+
+// collect lists the texts of a request: every string of the JSON tree except
+// the skipped fields and inline binary data. Maps are walked in key order so
+// that tokens are numbered the same way at every turn.
+func collect(root *any) []slot {
 	var out []slot
-	field := func(m map[string]any, name string) {
-		switch val := m[name].(type) {
+	var walk func(v any, key string, set func(any))
+	walk = func(v any, key string, set func(any)) {
+		switch t := v.(type) {
 		case string:
-			out = append(out, slot{val, func(s string) { m[name] = s }})
+			if skipKeys[key] || strings.HasPrefix(t, "data:") || t == "" {
+				return
+			}
+			out = append(out, slot{t, func(s string) { set(s) }})
+		case map[string]any:
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				k := k
+				walk(t[k], k, func(nv any) { t[k] = nv })
+			}
 		case []any:
-			for i, item := range val {
-				if str, ok := item.(string); ok {
-					out = append(out, slot{str, func(s string) { val[i] = s }})
-				}
+			for i := range t {
+				i := i
+				walk(t[i], key, func(nv any) { t[i] = nv })
 			}
 		}
 	}
-	switch k {
-	case kindCompletion, kindImage:
-		field(doc, "prompt")
-	case kindEmbedding:
-		field(doc, "input")
-	case kindChat:
-		msgs, _ := doc["messages"].([]any)
-		for _, item := range msgs {
-			msg, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			switch content := msg["content"].(type) {
-			case string:
-				out = append(out, slot{content, func(s string) { msg["content"] = s }})
-			case []any:
-				for _, p := range content {
-					if part, ok := p.(map[string]any); ok {
-						if _, ok := part["text"].(string); ok {
-							field(part, "text")
-						}
-					}
-				}
-			}
-			calls, _ := msg["tool_calls"].([]any)
-			for _, c := range calls {
-				if call, ok := c.(map[string]any); ok {
-					if fn, ok := call["function"].(map[string]any); ok {
-						field(fn, "arguments")
-					}
-				}
-			}
-			if fn, ok := msg["function_call"].(map[string]any); ok {
-				field(fn, "arguments")
-			}
-		}
-	}
+	walk(*root, "", func(nv any) { *root = nv })
 	return out
 }
 
