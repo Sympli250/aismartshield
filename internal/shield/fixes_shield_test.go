@@ -53,8 +53,8 @@ func TestNonJSONUploadIsRelayedAndJournaled(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(b.log.String(), `"event":"unanalyzed"`) {
-		t.Errorf("envoi de fichier : statut %d, journal %s", resp.StatusCode, b.log.String())
+	if resp.StatusCode != 200 || !strings.Contains(b.journal(), `"event":"unanalyzed"`) {
+		t.Errorf("envoi de fichier : statut %d, journal %s", resp.StatusCode, b.journal())
 	}
 }
 

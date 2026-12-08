@@ -80,6 +80,7 @@ type verdict struct {
 	body    []byte // new body, nil when the request goes through unchanged
 	model   string
 	user    string // "user" field of the body
+	stream  bool
 	routed  string // sovereign model the request was sent to
 	blocked bool
 	mapper  *Mapper
@@ -104,16 +105,17 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("corps JSON illisible : %w", err)
+		return nil, fmt.Errorf("%w : %v", errNotJSON, err)
 	}
 	if dec.More() {
-		return nil, fmt.Errorf("corps JSON illisible : plusieurs documents")
+		return nil, fmt.Errorf("%w : plusieurs documents", errNotJSON)
 	}
 	v := &verdict{}
 	obj, _ := doc.(map[string]any)
 	if obj != nil {
 		v.model, _ = obj["model"].(string)
 		v.user, _ = obj["user"].(string)
+		v.stream, _ = obj["stream"].(bool)
 	}
 
 	zone := s.cfg.ZoneOf(v.model)
@@ -253,32 +255,54 @@ func (s *Server) analyze(k kind, raw []byte, pol *policy) (*verdict, error) {
 	return v, nil
 }
 
-// skipKeys are fields whose strings never carry user text: identifiers,
-// enumerations and binary payloads. Every other string of the request is
-// analysed, whatever the API shape, so a new SDK field is safe by default.
-var skipKeys = map[string]bool{
-	"model": true, "role": true, "type": true, "id": true, "object": true,
+// idKeys hold identifiers. Their value is skipped when it is a single token,
+// as an identifier always is: a sentence under such a key is still analysed.
+var idKeys = map[string]bool{
+	"model": true, "id": true, "object": true,
 	"tool_call_id": true, "call_id": true, "tool_use_id": true,
-	"stream": true, "finish_reason": true, "stop_reason": true,
-	"encoding_format": true,
-	"voice":           true, "format": true, "quality": true, "size": true, "style": true, "detail": true,
-	"media_type": true, "mime_type": true, "b64_json": true, "data": true,
-	"reasoning_effort": true, "service_tier": true, "tool_choice": true,
+}
+
+// binaryKeys hold inline files. Their value is skipped when it has no space,
+// as base64 never has: a sentence under such a key is still analysed.
+var binaryKeys = map[string]bool{"data": true, "b64_json": true, "file_data": true}
+
+// callerKeys are top-level fields that describe the caller to the upstream
+// (accounting, quotas, logs). They are not part of the prompt, and rewriting
+// them would break the attribution of requests, so they are left as they are.
+var callerKeys = map[string]bool{
+	"user": true, "metadata": true, "safety_identifier": true, "prompt_cache_key": true,
+}
+
+// skip reports whether a string is left out of the analysis.
+func skip(key, v string) bool {
+	switch {
+	case v == "":
+		return true
+	case idKeys[key]:
+		return len(v) <= 128 && !strings.ContainsAny(v, " \t\n")
+	case binaryKeys[key]:
+		return len(v) >= 64 && strings.IndexByte(v, ' ') < 0
+	case strings.HasPrefix(v, "data:"):
+		head := v[:min(len(v), 128)]
+		return strings.Contains(head, ";base64,")
+	}
+	return false
 }
 
 // collect lists the texts of a request: every string of the JSON tree except
-// the skipped fields and inline binary data. Maps are walked in key order so
-// that tokens are numbered the same way at every turn.
+// identifiers, inline files and the fields that describe the caller. No
+// field is skipped on its name alone, so a new SDK field is analysed by
+// default. Maps are walked in key order so that tokens are numbered the same
+// way at every turn.
 func collect(root *any) []slot {
 	var out []slot
-	var walk func(v any, key string, set func(any))
-	walk = func(v any, key string, set func(any)) {
+	var walk func(v any, key string, depth int, set func(any))
+	walk = func(v any, key string, depth int, set func(any)) {
 		switch t := v.(type) {
 		case string:
-			if skipKeys[key] || strings.HasPrefix(t, "data:") || t == "" {
-				return
+			if !skip(key, t) {
+				out = append(out, slot{t, func(s string) { set(s) }})
 			}
-			out = append(out, slot{t, func(s string) { set(s) }})
 		case map[string]any:
 			keys := make([]string, 0, len(t))
 			for k := range t {
@@ -286,17 +310,18 @@ func collect(root *any) []slot {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				k := k
-				walk(t[k], k, func(nv any) { t[k] = nv })
+				if depth == 0 && callerKeys[k] {
+					continue
+				}
+				walk(t[k], k, depth+1, func(nv any) { t[k] = nv })
 			}
 		case []any:
 			for i := range t {
-				i := i
-				walk(t[i], key, func(nv any) { t[i] = nv })
+				walk(t[i], key, depth+1, func(nv any) { t[i] = nv })
 			}
 		}
 	}
-	walk(*root, "", func(nv any) { *root = nv })
+	walk(*root, "", 0, func(nv any) { *root = nv })
 	return out
 }
 

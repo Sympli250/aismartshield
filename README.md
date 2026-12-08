@@ -11,7 +11,9 @@ in front of LiteLLM or any OpenAI-compatible endpoint, as a single Go binary.*
 - **Conçu pour la France** : NIR, SIREN, SIRET, TVA, IBAN et cartes sont
   validés par leur clé de contrôle, y compris écrits avec des espaces.
 - **Rapide** : 0,2 à 0,3 ms pour analyser une requête de 20 000 caractères.
-- **Simple** : un binaire, un fichier de politique, aucune base de données.
+- **Simple** : un binaire, un fichier de politique. La base de données est
+  facultative.
+- **Prudent** : par défaut il observe et journalise, sans rien modifier.
 - **Discret** : une requête sans donnée sensible est relayée à l'octet près.
 
 ## Ce que fait le proxy
@@ -40,6 +42,18 @@ le pseudonymiser ailleurs.
 | `SECRET` | Clés d'API, jetons JWT, clés privées PEM, mots de passe dans une URL ou une configuration | Préfixe, entropie |
 | `DICTIONNAIRE` | Vos termes : noms de projet, mentions de confidentialité | Exacte, sans tenir compte de la casse |
 
+## Deux modes
+
+| Mode | Ce que fait le proxy |
+|---|---|
+| `audit` (par défaut) | Il évalue la politique et journalise ce qu'elle ferait. La requête est toujours relayée telle quelle : rien n'est bloqué, masqué ni rerouté. |
+| `enforce` | Il applique la politique. |
+
+Commencez en `audit` : le journal montre ce que chaque règle aurait fait
+(`"action":"block","enforced":false`), ce qui permet de régler la politique
+avant de l'appliquer. Le mode se change dans le fichier (`mode: enforce`) ou
+par la variable `AISS_MODE`.
+
 ## Démarrage
 
 Il faut Go 1.27 ou plus récent (voir `go.mod`).
@@ -66,7 +80,8 @@ curl http://localhost:4100/v1/chat/completions \
   "detections":[{"type":"CARTE_BANCAIRE","count":1}]}}
 ```
 
-Avec Docker : `docker-compose.example.yml` montre le proxy devant une LiteLLM.
+Avec Docker : [`docs/INTEGRATION.md`](docs/INTEGRATION.md) décrit la mise en
+place devant une LiteLLM, pas à pas, avec retour arrière.
 
 ## Politique
 
@@ -101,19 +116,27 @@ service de modèles s'il en a un à lui.
 | `AISS_CONFIG` | Chemin du fichier de politique (`policy.yaml` par défaut) |
 | `AISS_LISTEN` | Adresse d'écoute (`:4100` par défaut) |
 | `AISS_UPSTREAM` | Service de modèles, remplace `upstream` |
+| `AISS_MODE` | `audit` ou `enforce`, remplace `mode` |
 | `AISS_HMAC_KEY` | Clé des empreintes du journal |
+| `AISS_MONGO_URI` | Si elle est définie, le journal est aussi écrit dans MongoDB |
 
 ## Fonctionnement
 
 **Ce qui est analysé.** Tout corps de requête qui se lit comme du JSON, sur
 toutes les routes, quel que soit l'en-tête `Content-Type` : chaque chaîne du
-document est analysée, sauf quelques champs techniques (`model`, `role`,
-`type`, identifiants, données binaires `data:`). Les routes de modèles
+document est analysée. Trois exceptions : un identifiant (`id`,
+`tool_call_id`, `model`…) quand sa valeur tient en un mot, un fichier en
+base64, et les champs de premier niveau qui décrivent l'appelant au service
+de modèles (`user`, `metadata`, `safety_identifier`, `prompt_cache_key`) :
+les réécrire casserait le suivi des requêtes par utilisateur. Aucun champ
+n'est ignoré sur son seul nom : une phrase placée sous `id` ou `data` est
+analysée. Les routes de modèles
 (`/chat/completions`, `/completions`, `/embeddings`, `/images/generations`,
 `/responses`, `/messages`) sont reconnues même avec une barre oblique finale
 ou un chemin encodé. Sur ces routes, un corps illisible suit le mode d'échec
 (`fail_mode`) ; sur les autres routes (envoi de fichiers, audio), il est
-relayé et noté `unanalyzed` dans le journal.
+relayé au fil de l'eau, quelle que soit sa taille, et noté `unanalyzed` dans
+le journal.
 
 **Règles et routage.** Chaque détection reçoit l'action de sa catégorie dans
 la zone du modèle demandé. Si une détection demande `route`, la requête part
@@ -140,19 +163,38 @@ recollé.
 **Réponses.** Deux en-têtes disent ce qui a été fait : `X-AISS-Actions`
 (par exemple `mask,pseudonymize`) et `X-AISS-Routed-Model`.
 
-**Journal.** Chaque détection écrit une ligne JSON sur la sortie standard :
-date, instance, utilisateur, modèle, catégorie, nombre, action, empreintes.
-Jamais la valeur ni le texte : une empreinte est un HMAC-SHA256 tronqué,
-utile pour compter les répétitions, inutilisable sans la clé.
+**Journal.** Chaque appel écrit un événement `request` avec ses durées, et
+chaque catégorie détectée un événement `detection`. Jamais la valeur ni le
+texte : une empreinte est un HMAC-SHA256 tronqué, utile pour compter les
+répétitions, inutilisable sans la clé. Le champ `req` relie les événements
+d'un même appel.
 
 ```json
-{"ts":"2026-12-08T19:11:57Z","event":"detection","model":"gpt-4o","route":"/v1/chat/completions","type":"CARTE_BANCAIRE","count":1,"action":"block","fingerprints":["6b10ea57bf7f633c"]}
+{"ts":"2026-12-08T20:54:36.612Z","event":"detection","req":"b9600c2303df6f28","model":"gpt-4o","route":"/v1/chat/completions","mode":"audit","type":"CARTE_BANCAIRE","count":1,"action":"block","enforced":false,"fingerprints":["6b10ea57bf7f633c"]}
+{"ts":"2026-12-08T20:54:37.845Z","event":"request","req":"b9600c2303df6f28","model":"gpt-4o","route":"/v1/chat/completions","mode":"audit","status":200,"stream":true,"analyzed":true,"detections":1,"bytes_in":20480,"analyze_ms":0.231,"restore_ms":0,"added_ms":0.231,"upstream_ms":412.5,"total_ms":1233.1}
 ```
+
+| Durée | Ce qu'elle mesure |
+|---|---|
+| `analyze_ms` | Lecture de la requête : décodage, détection, réécriture |
+| `restore_ms` | Remise des valeurs d'origine dans la réponse |
+| `added_ms` | `analyze_ms` + `restore_ms` : ce que le proxy ajoute à l'appel |
+| `upstream_ms` | Attente du premier octet de la réponse du service de modèles |
+| `total_ms` | Durée de l'appel entier, flux compris |
+
+Les événements sont gardés en mémoire et écrits par lots (toutes les
+2 secondes ou tous les 500 événements) : une requête n'attend jamais un
+disque ni une base. Ils vont sur la sortie standard en lignes JSON, et dans
+MongoDB si `AISS_MONGO_URI` est définie (base `aismartshield`, collection
+`dlp_events`, expiration après 365 jours, réglables dans `journal:`). Si la
+base ne répond pas, les événements attendent en mémoire et sont renvoyés ;
+au-delà de 50 000, les plus anciens sont abandonnés et comptés dans
+`aiss_events_dropped_total`.
 
 **Supervision.** `/health` et `/metrics` (format Prometheus).
 
 **En cas d'échec de l'analyse**, `fail_mode: closed` refuse la requête ;
-`open` la transmet et le note.
+`open` la transmet et le note. En mode `audit`, rien n'est jamais refusé.
 
 ## Mesures
 
@@ -164,8 +206,8 @@ go test ./internal/... -run xxx -bench .   # vitesse
 | Mesure | Résultat |
 |---|---|
 | Détection seule, texte de 20 000 caractères | 0,17 ms |
-| Analyse d'une requête de 20 000 caractères sans donnée sensible | 0,22 ms |
-| La même avec pseudonymisation et réécriture | 0,34 ms |
+| Analyse d'une requête de 20 000 caractères sans donnée sensible | 0,25 ms |
+| La même avec pseudonymisation et réécriture | 0,28 ms |
 | Corpus français (93 phrases, 70 valeurs, 25 pièges) | rappel 100 %, précision 100 % |
 
 Mesures prises sur un poste de développement, sur un seul cœur. Le corpus est
@@ -185,7 +227,8 @@ petit, et ses résultats ne valent que pour lui. Ajoutez-y vos cas.
 - Les termes du dictionnaire ignorent la casse des lettres sans accent
   seulement.
 - Pas encore de demande de confirmation à l'utilisateur, ni d'API
-  d'administration.
+  d'administration, ni d'interface graphique.
+- L'écriture dans MongoDB n'a pas encore été éprouvée en production.
 - L'en-tête `X-AISS-User` est cru tel quel, et `X-AISS-Instance` aussi pour
   une instance sans clé : déclarez `key_env` sur chaque instance (la clé est
   alors exigée dans `X-AISS-Instance-Key` et retirée avant le relais), et

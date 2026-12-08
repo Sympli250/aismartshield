@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sympli250/aismartshield/internal/config"
 )
@@ -40,6 +42,7 @@ type bench struct {
 	received []string // bodies seen by the upstream
 	reply    func(w http.ResponseWriter, body string)
 	log      bytes.Buffer
+	srv      *Server
 }
 
 func newBench(t *testing.T) *bench {
@@ -63,9 +66,31 @@ func newBench(t *testing.T) *bench {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.srv = srv
 	b.proxy = httptest.NewServer(srv)
 	t.Cleanup(b.proxy.Close)
 	return b
+}
+
+// TestMain runs the suite in enforce mode: the default mode only audits.
+func TestMain(m *testing.M) {
+	os.Setenv("AISS_MODE", "enforce")
+	os.Exit(m.Run())
+}
+
+// settled waits for the calls in progress to end, then for their events to
+// be written.
+func settled(s *Server) {
+	for i := 0; i < 2000 && s.active.Load() > 0; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	s.Flush()
+}
+
+// journal returns the events written so far.
+func (b *bench) journal() string {
+	settled(b.srv)
+	return b.log.String()
 }
 
 func chat(model, text string, stream bool) string {
@@ -94,8 +119,14 @@ func TestCleanRequestIsUntouched(t *testing.T) {
 	if resp.StatusCode != 200 || len(b.received) != 1 || b.received[0] != body {
 		t.Fatalf("la requête saine a été modifiée : %d %q", resp.StatusCode, b.received)
 	}
-	if b.log.Len() != 0 {
-		t.Errorf("journal inattendu : %s", b.log.String())
+	j := b.journal()
+	if strings.Count(j, "\n") != 1 || !strings.Contains(j, `"event":"request"`) || !strings.Contains(j, `"status":200`) {
+		t.Errorf("journal inattendu : %s", j)
+	}
+	for _, f := range []string{`"analyze_ms":`, `"added_ms":`, `"upstream_ms":`, `"total_ms":`, `"analyzed":true`, `"mode":"enforce"`} {
+		if !strings.Contains(j, f) {
+			t.Errorf("champ %s absent : %s", f, j)
+		}
 	}
 }
 
@@ -164,8 +195,8 @@ func TestEuropeanModelIsOnlyLogged(t *testing.T) {
 	if b.received[0] != body {
 		t.Errorf("requête modifiée pour un modèle européen : %s", b.received[0])
 	}
-	if !strings.Contains(b.log.String(), `"type":"EMAIL"`) || !strings.Contains(b.log.String(), `"action":"log"`) {
-		t.Errorf("événement absent : %s", b.log.String())
+	if !strings.Contains(b.journal(), `"type":"EMAIL"`) || !strings.Contains(b.journal(), `"action":"log"`) {
+		t.Errorf("événement absent : %s", b.journal())
 	}
 }
 
@@ -321,7 +352,7 @@ func TestOtherRoutes(t *testing.T) {
 		t.Errorf("corps illisible en fail-closed : statut %d", resp.StatusCode)
 	}
 	resp, _ = b.post("/v1/audio/transcriptions", "--x\r\nfichier binaire\r\n--x--")
-	if resp.StatusCode != 200 || !strings.Contains(b.log.String(), `"event":"unanalyzed"`) {
+	if resp.StatusCode != 200 || !strings.Contains(b.journal(), `"event":"unanalyzed"`) {
 		t.Errorf("route non analysée : statut %d", resp.StatusCode)
 	}
 	if r, err := http.Get(b.proxy.URL + "/health"); err != nil || r.StatusCode != 200 {
@@ -349,7 +380,7 @@ func TestJournalHoldsNoValue(t *testing.T) {
 			b.post("/v1/chat/completions", chat(model, text, false))
 		}
 	}
-	journal := b.log.String()
+	journal := b.journal()
 	if strings.Count(journal, "\n") < 8 {
 		t.Fatalf("journal trop court :\n%s", journal)
 	}
@@ -381,3 +412,83 @@ func BenchmarkAnalyzeChat20k(b *testing.B) {
 		})
 	}
 }
+
+// TestAuditModeChangesNothing checks the default mode: the policy is
+// evaluated and journaled, the request is relayed as it came.
+func TestAuditModeChangesNothing(t *testing.T) {
+	t.Setenv("AISS_MODE", "")
+	b := newBench(t)
+	body := chat("gpt-4o", "NIR 1 85 05 78 006 084 91, mail jean.dupont@exemple.fr, DB_PASSWORD=S3cretValue99, projet Aurore.", false)
+	resp, _ := b.post("/v1/chat/completions", body)
+	if resp.StatusCode != 200 || len(b.received) != 1 || b.received[0] != body {
+		t.Fatalf("le mode audit a modifié ou bloqué la requête : %d %q", resp.StatusCode, b.received)
+	}
+	if resp.Header.Get("X-AISS-Actions") != "" {
+		t.Error("en-tête d'action en mode audit")
+	}
+	j := b.journal()
+	for _, f := range []string{`"type":"NIR","count":1,"action":"block","enforced":false`, `"action":"pseudonymize","enforced":false`,
+		`"action":"mask","enforced":false`, `"mode":"audit"`, `"event":"request"`, `"detections":4`} {
+		if !strings.Contains(j, f) {
+			t.Errorf("attendu %s dans le journal :\n%s", f, j)
+		}
+	}
+	// Rien n'est refusé non plus quand l'analyse est impossible.
+	resp, _ = b.post("/v1/chat/completions", `{"model": pas du json`)
+	if resp.StatusCode != 200 {
+		t.Errorf("corps illisible en mode audit : statut %d", resp.StatusCode)
+	}
+}
+
+// TestJournalBatches checks the in-memory journal: batches, retry after a
+// failed write, and the drop counter when the buffer is full.
+func TestJournalBatches(t *testing.T) {
+	sink := &fakeSink{fail: 1}
+	j := newJournal([]byte("k"), JournalOptions{Buffer: 100, Batch: 10, Every: time.Hour})
+	j.addSink(sink)
+	for i := 0; i < 25; i++ {
+		j.write(Event{Event: "request", Route: "/x"})
+	}
+	j.flush()
+	j.flush()
+	if sink.total != 25 || sink.calls < 3 {
+		t.Errorf("%d événements en %d écritures, attendu 25 en 3 au moins", sink.total, sink.calls)
+	}
+	if j.sinkErrors.Load() != 1 {
+		t.Errorf("erreurs d'écriture : %d", j.sinkErrors.Load())
+	}
+	j.close()
+	if !sink.closed {
+		t.Error("stockage non fermé")
+	}
+
+	full := newJournal([]byte("k"), JournalOptions{Buffer: 5, Batch: 1000, Every: time.Hour})
+	block := &fakeSink{}
+	full.addSink(block)
+	full.mu.Lock() // the writer is stuck: the buffer fills up
+	for i := 0; i < 50; i++ {
+		full.write(Event{Event: "request"})
+	}
+	full.mu.Unlock()
+	if full.dropped.Load() == 0 {
+		t.Error("aucun événement abandonné alors que le tampon est plein")
+	}
+	full.close()
+}
+
+type fakeSink struct {
+	fail, calls, total int
+	closed             bool
+}
+
+func (f *fakeSink) Write(batch []Event) error {
+	f.calls++
+	if f.fail > 0 {
+		f.fail--
+		return fmt.Errorf("base injoignable")
+	}
+	f.total += len(batch)
+	return nil
+}
+
+func (f *fakeSink) Close() error { f.closed = true; return nil }

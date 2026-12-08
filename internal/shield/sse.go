@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"sort"
+	"sync/atomic"
+	"time"
 )
 
 // sseReader relays a server-sent event stream and restores the tokens in the
@@ -21,13 +23,15 @@ type sseReader struct {
 	text  map[int64]*streamRestorer    // by choice
 	tools map[[2]int64]*streamRestorer // by choice and tool call
 	last  map[string]any               // latest event, model for a final one
+	spent *atomic.Int64                // nanoseconds spent on the events
 }
 
-func newSSEReader(body io.ReadCloser, m *Mapper) *sseReader {
+func newSSEReader(body io.ReadCloser, m *Mapper, spent *atomic.Int64) *sseReader {
 	return &sseReader{
 		src:   bufio.NewReaderSize(body, 32<<10),
 		body:  body,
 		m:     m,
+		spent: spent,
 		text:  map[int64]*streamRestorer{},
 		tools: map[[2]int64]*streamRestorer{},
 	}
@@ -67,6 +71,10 @@ func (r *sseReader) holding() bool {
 }
 
 func (r *sseReader) line(line []byte) {
+	if r.spent != nil {
+		begin := time.Now()
+		defer func() { r.spent.Add(int64(time.Since(begin))) }()
+	}
 	data := bytes.TrimRight(line, "\r\n")
 	if !bytes.HasPrefix(data, []byte("data:")) {
 		r.out.Write(line)

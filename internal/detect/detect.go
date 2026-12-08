@@ -148,6 +148,12 @@ func Resolve(ms []Match, rank func(Type) int) []Match {
 			out = append(out, m)
 			continue
 		}
+		// A number read inside a longer identifier whose key was checked
+		// (sixteen digits of an IBAN that happen to pass Luhn) is not a
+		// second identifier, however strict its category.
+		if m.End <= last.End && priority(m.Type) == 3 && priority(last.Type) == 3 {
+			continue
+		}
 		if score(m.Type) > score(last.Type) {
 			*last = m
 		}

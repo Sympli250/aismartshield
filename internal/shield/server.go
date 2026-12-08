@@ -4,6 +4,7 @@
 package shield
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/subtle"
@@ -15,8 +16,10 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sympli250/aismartshield/internal/config"
@@ -42,6 +45,7 @@ type Server struct {
 	proxy     *httputil.ReverseProxy
 	events    *journal
 	maxBody   int64
+	active    atomic.Int64 // calls in progress
 }
 
 // state travels with a request from the analysis to the answer.
@@ -50,6 +54,18 @@ type state struct {
 	mapper   *Mapper
 	actions  string
 	routed   string
+
+	// journal of the call
+	id, route, mode     string
+	instance, user      string
+	model               string
+	stream, analyzed    bool
+	answered            bool // the upstream sent its headers
+	status              int
+	bytesIn, detections int
+	start, forward      time.Time
+	analyze, ttfb       time.Duration
+	restore             atomic.Int64 // nanoseconds spent restoring the answer
 }
 
 type stateKey struct{}
@@ -63,15 +79,23 @@ type restoreError struct{ err error }
 func (e restoreError) Error() string { return "restauration : " + e.err.Error() }
 func (e restoreError) Unwrap() error { return e.err }
 
-// New builds the proxy. Events are written to log as JSON lines; hmacKey
-// keys the fingerprints of the detected values.
+// New builds the proxy. Events are kept in memory and written in batches:
+// to log as JSON lines (unless journal.stdout is false or log is nil) and to
+// the sinks added with AddSink. hmacKey keys the fingerprints of the
+// detected values.
 func New(cfg *config.Config, log io.Writer, hmacKey []byte) (*Server, error) {
 	s := &Server{
 		cfg:       cfg,
 		policies:  map[string]*policy{},
 		upstreams: map[string]*url.URL{},
-		events:    newJournal(log, hmacKey),
-		maxBody:   int64(cfg.MaxBodyMB) << 20,
+		events: newJournal(hmacKey, JournalOptions{
+			Buffer: cfg.Journal.Buffer, Batch: cfg.Journal.Batch,
+			Every: time.Duration(cfg.Journal.FlushSeconds * float64(time.Second)),
+		}),
+		maxBody: int64(cfg.MaxBodyMB) << 20,
+	}
+	if log != nil && cfg.Journal.StdoutOn() {
+		s.events.addSink(lineSink{log})
 	}
 	var err error
 	if s.upstream, err = url.Parse(cfg.Upstream); err != nil {
@@ -120,16 +144,31 @@ func New(cfg *config.Config, log io.Writer, hmacKey []byte) (*Server, error) {
 // proxyError answers a failed relay. A request cancelled by its client gets
 // no answer and is journaled as such, not as an upstream failure.
 func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
+	st, _ := r.Context().Value(stateKey{}).(*state)
+	if st == nil {
+		st = &state{}
+	}
 	var re restoreError
 	switch {
 	case errors.Is(err, context.Canceled) || r.Context().Err() != nil:
-		s.events.write(Event{Event: "cancelled", Route: r.URL.Path, Detail: "client cancelled"})
+		st.status = 499
+		s.events.write(st.event("cancelled", "client cancelled"))
 	case errors.As(err, &re):
-		s.events.write(Event{Event: "error", Route: r.URL.Path, Detail: "restore failed"})
+		st.status = http.StatusBadGateway
+		s.events.write(st.event("error", "restore failed"))
 		writeError(w, http.StatusBadGateway, "restore_error", "AI Smart Shield n'a pas pu remettre les valeurs d'origine dans la réponse.", nil)
 	default:
-		s.events.write(Event{Event: "error", Route: r.URL.Path, Detail: "upstream unreachable"})
+		st.status = http.StatusBadGateway
+		s.events.write(st.event("error", "upstream unreachable"))
 		writeError(w, http.StatusBadGateway, "upstream_error", "AI Smart Shield n'a pas pu joindre le service de modèles.", nil)
+	}
+}
+
+// event starts an event of this call.
+func (st *state) event(kind, detail string) Event {
+	return Event{
+		Event: kind, Request: st.id, Instance: st.instance, User: st.user, Model: st.model,
+		Route: st.route, Mode: st.mode, Detail: detail,
 	}
 }
 
@@ -145,18 +184,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.events.requests.Add(1)
-	instance := firstHeader(r, s.cfg.InstanceHeaders)
-	user := firstHeader(r, s.cfg.UserHeaders)
-	st := &state{upstream: s.upstream}
+	s.active.Add(1)
+	defer s.active.Add(-1)
+	st := &state{
+		upstream: s.upstream,
+		id:       newID(),
+		start:    time.Now(),
+		route:    r.URL.Path,
+		mode:     s.cfg.Mode,
+		instance: firstHeader(r, s.cfg.InstanceHeaders),
+		user:     firstHeader(r, s.cfg.UserHeaders),
+	}
+	defer s.journalCall(st)
+
 	pol := s.policies["default"]
-	if in := s.cfg.Instances[instance]; in != nil {
+	if in := s.cfg.Instances[st.instance]; in != nil {
 		if key := in.Key(); key != "" &&
 			subtle.ConstantTimeCompare([]byte(r.Header.Get(InstanceKeyHeader)), []byte(key)) != 1 {
-			s.events.write(Event{Event: "error", Instance: instance, Route: r.URL.Path, Detail: "bad instance key"})
+			st.status = http.StatusForbidden
+			s.events.write(st.event("error", "bad instance key"))
 			writeError(w, http.StatusForbidden, "dlp_error", "Instance non autorisée.", nil)
 			return
 		}
-		if u := s.upstreams[instance]; u != nil {
+		if u := s.upstreams[st.instance]; u != nil {
 			st.upstream = u
 		}
 		if in.Policy != "" {
@@ -165,11 +215,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-		if !s.inspect(w, r, st, pol, instance, user) {
+		if !s.inspect(w, r, st, pol) {
 			return
 		}
 	}
+	st.forward = time.Now()
 	s.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), stateKey{}, st)))
+}
+
+// journalCall writes the request event of a call: what was done and how
+// long each part took. added_ms is what the proxy itself cost: the analysis
+// of the request plus the restoration of the answer.
+func (s *Server) journalCall(st *state) {
+	e := st.event("request", "")
+	e.Status, e.Stream, e.BytesIn, e.Detections = st.status, st.stream, st.bytesIn, st.detections
+	e.Analyzed = &st.analyzed
+	restore := time.Duration(st.restore.Load())
+	e.AnalyzeMs, e.RestoreMs, e.AddedMs = ms(st.analyze), ms(restore), ms(st.analyze+restore)
+	if st.answered {
+		e.UpstreamMs = ms(st.ttfb)
+	}
+	e.TotalMs = ms(time.Since(st.start))
+	s.events.write(e)
 }
 
 // inspect reads and analyses a request body. The Content-Type is not
@@ -177,56 +244,90 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // model route whose body is not JSON cannot be checked, so the fail mode
 // decides; on the other routes (file uploads, audio) such a body is relayed
 // and journaled as unanalysed. It returns false when it has answered.
-func (s *Server) inspect(w http.ResponseWriter, r *http.Request, st *state, pol *policy, instance, user string) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBody))
+//
+// In audit mode the policy is evaluated and journaled, and the request is
+// always relayed as it came: nothing is blocked, rewritten or rerouted.
+func (s *Server) inspect(w http.ResponseWriter, r *http.Request, st *state, pol *policy) bool {
+	enforce := s.cfg.Mode == config.Enforce
+	k := kindOf(r.URL.Path)
+	body := bufio.NewReaderSize(r.Body, 4096)
+	rest := struct {
+		io.Reader
+		io.Closer
+	}{body, r.Body}
+	if k == kindNone && !startsJSON(body) {
+		// A file upload or an empty body on a route that is not a model
+		// route: relayed as it comes, without being held in memory.
+		r.Body = rest
+		s.events.write(st.event("unanalyzed", ""))
+		return true
+	}
+	raw, err := io.ReadAll(io.LimitReader(rest, s.maxBody+1))
 	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			writeError(w, http.StatusRequestEntityTooLarge, "dlp_error", "Requête trop volumineuse pour être analysée.", nil)
-		} else {
-			writeError(w, http.StatusBadRequest, "dlp_error", "Requête illisible.", nil)
-		}
+		st.status = http.StatusBadRequest
+		writeError(w, http.StatusBadRequest, "dlp_error", "Requête illisible.", nil)
 		return false
 	}
+	st.bytesIn = len(raw)
+	if int64(len(raw)) > s.maxBody {
+		if enforce {
+			st.status = http.StatusRequestEntityTooLarge
+			writeError(w, http.StatusRequestEntityTooLarge, "dlp_error", "Requête trop volumineuse pour être analysée.", nil)
+			return false
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(raw), body), r.Body}
+		s.events.write(st.event("unanalyzed", "body too large"))
+		return true
+	}
 	setBody(r, raw)
-	k := kindOf(r.URL.Path)
 
 	start := time.Now()
 	v, err := s.safeAnalyze(k, raw, pol)
-	s.events.scanNanos.Add(int64(time.Since(start)))
+	st.analyze = time.Since(start)
+	s.events.scanNanos.Add(int64(st.analyze))
 	s.events.scans.Add(1)
 	if err != nil {
 		if errors.Is(err, errNotJSON) && k == kindNone {
-			s.events.write(Event{Event: "unanalyzed", Instance: instance, User: user, Route: r.URL.Path})
+			s.events.write(st.event("unanalyzed", ""))
 			return true
 		}
-		s.events.write(Event{Event: "error", Instance: instance, User: user, Route: r.URL.Path, Detail: "analysis failed"})
-		if s.cfg.FailMode == "closed" {
+		s.events.write(st.event("error", "analysis failed"))
+		if enforce && s.cfg.FailMode == "closed" {
+			st.status = http.StatusBadRequest
 			writeError(w, http.StatusBadRequest, "dlp_error", "AI Smart Shield n'a pas pu analyser la requête ; elle n'a pas été transmise.", nil)
 			return false
 		}
 		return true
 	}
-	if user == "" {
-		user = v.user
+	st.analyzed, st.model, st.stream = true, v.model, v.stream
+	if st.user == "" {
+		st.user = v.user
 	}
 	var actions []string
 	for _, t := range v.tallies {
 		s.events.count(string(t.Type), string(t.Action), t.Count)
+		st.detections += t.Count
 		prints := make([]string, 0, len(t.prints))
 		for p := range t.prints {
 			prints = append(prints, p)
 		}
-		s.events.write(Event{
-			Event: "detection", Instance: instance, User: user, Model: v.model, Route: r.URL.Path,
-			Type: string(t.Type), Count: t.Count, Action: string(t.Action), Fingerprints: prints,
-		})
+		sort.Strings(prints)
+		e := st.event("detection", "")
+		e.Type, e.Count, e.Action, e.Fingerprints, e.Enforced = string(t.Type), t.Count, string(t.Action), prints, &enforce
+		s.events.write(e)
 		if a := string(t.Action); a != "log" && !contains(actions, a) {
 			actions = append(actions, a)
 		}
 	}
+	if !enforce {
+		return true
+	}
 	if v.blocked {
 		s.events.blocked.Add(1)
+		st.status = http.StatusBadRequest
 		writeBlocked(w, v.tallies)
 		return false
 	}
@@ -237,11 +338,36 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request, st *state, pol 
 	return true
 }
 
+// startsJSON reports whether the body opens a JSON object or array. Only
+// the first bytes are looked at; nothing is consumed.
+func startsJSON(body *bufio.Reader) bool {
+	head, _ := body.Peek(512)
+	for _, c := range head {
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '{', '[':
+			return true
+		}
+		return false
+	}
+	return len(head) == 512 // nothing but blanks so far: read it to decide
+}
+
 func setBody(r *http.Request, raw []byte) {
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	r.Header.Set("Content-Length", strconv.Itoa(len(raw)))
 }
+
+// AddSink adds a store for the journal, such as a database.
+func (s *Server) AddSink(sink Sink) { s.events.addSink(sink) }
+
+// Flush writes the events still in memory.
+func (s *Server) Flush() { s.events.flush() }
+
+// Close flushes the journal and closes its sinks.
+func (s *Server) Close() { s.events.close() }
 
 // safeAnalyze turns a panic of the analysis into an error, so that the fail
 // mode decides what happens to the request.
@@ -251,9 +377,6 @@ func (s *Server) safeAnalyze(k kind, raw []byte, pol *policy) (v *verdict, err e
 			v, err = nil, fmt.Errorf("analyse interrompue : %v", p)
 		}
 	}()
-	if !json.Valid(raw) {
-		return nil, errNotJSON
-	}
 	return s.analyze(k, raw, pol)
 }
 
@@ -262,6 +385,10 @@ func (s *Server) restore(resp *http.Response) error {
 	st, _ := resp.Request.Context().Value(stateKey{}).(*state)
 	if st == nil {
 		return nil
+	}
+	st.status = resp.StatusCode
+	if !st.forward.IsZero() {
+		st.ttfb, st.answered = time.Since(st.forward), true
 	}
 	if st.actions != "" {
 		resp.Header.Set("X-AISS-Actions", st.actions)
@@ -274,7 +401,7 @@ func (s *Server) restore(resp *http.Response) error {
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "text/event-stream") {
-		resp.Body = newSSEReader(resp.Body, st.mapper)
+		resp.Body = newSSEReader(resp.Body, st.mapper, &st.restore)
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 		return nil
@@ -284,6 +411,8 @@ func (s *Server) restore(resp *http.Response) error {
 	if err != nil {
 		return err
 	}
+	begin := time.Now()
+	defer func() { st.restore.Add(int64(time.Since(begin))) }()
 	var out string
 	if strings.Contains(ct, "json") {
 		out = restoreJSONBody(body, st.mapper)

@@ -109,8 +109,30 @@ type Instance struct {
 // Key returns the key the instance must present, or "" if none.
 func (i *Instance) Key() string { return i.key }
 
+// Modes of the proxy.
+const (
+	Audit   = "audit"   // evaluate and journal the policy, change nothing
+	Enforce = "enforce" // apply the policy: mask, pseudonymise, route, block
+)
+
+// Journal tunes how events are kept in memory and written out in batches.
+type Journal struct {
+	Stdout          *bool   `yaml:"stdout"`           // JSON lines on standard output (default true)
+	FlushSeconds    float64 `yaml:"flush_seconds"`    // longest wait before a write (default 2)
+	Batch           int     `yaml:"batch"`            // events per write (default 500)
+	Buffer          int     `yaml:"buffer"`           // events held in memory (default 10000)
+	MongoDatabase   string  `yaml:"mongo_database"`   // used when AISS_MONGO_URI is set
+	MongoCollection string  `yaml:"mongo_collection"` // default dlp_events
+	RetentionDays   int     `yaml:"retention_days"`   // default 365
+}
+
+// StdoutOn reports whether events go to the standard output.
+func (j Journal) StdoutOn() bool { return j.Stdout == nil || *j.Stdout }
+
 // Config is the whole policy file.
 type Config struct {
+	Mode            string               `yaml:"mode"` // audit (default) or enforce
+	Journal         Journal              `yaml:"journal"`
 	Listen          string               `yaml:"listen"`
 	Upstream        string               `yaml:"upstream"`
 	FailMode        string               `yaml:"fail_mode"` // closed or open
@@ -126,8 +148,8 @@ type Config struct {
 	Instances       map[string]*Instance `yaml:"instances"`
 }
 
-// Load reads the file at path, applies the environment (AISS_LISTEN,
-// AISS_UPSTREAM) and validates the result.
+// Load reads the file at path, applies the environment (AISS_MODE,
+// AISS_LISTEN, AISS_UPSTREAM) and validates the result.
 func Load(file string) (*Config, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -152,6 +174,27 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.Listen == "" {
 		c.Listen = ":4100"
+	}
+	if v := os.Getenv("AISS_MODE"); v != "" {
+		c.Mode = v
+	}
+	if c.Mode == "" {
+		c.Mode = Audit
+	}
+	if c.Mode != Audit && c.Mode != Enforce {
+		return nil, fmt.Errorf("mode : « %s » inconnu (audit ou enforce)", c.Mode)
+	}
+	if c.Journal.MongoDatabase == "" {
+		c.Journal.MongoDatabase = "aismartshield"
+	}
+	if c.Journal.MongoCollection == "" {
+		c.Journal.MongoCollection = "dlp_events"
+	}
+	if c.Journal.RetentionDays == 0 {
+		c.Journal.RetentionDays = 365
+	}
+	if c.Journal.RetentionDays < 0 || c.Journal.FlushSeconds < 0 || c.Journal.Batch < 0 || c.Journal.Buffer < 0 {
+		return nil, fmt.Errorf("journal : les valeurs doivent être positives")
 	}
 	if c.FailMode == "" {
 		c.FailMode = "closed"

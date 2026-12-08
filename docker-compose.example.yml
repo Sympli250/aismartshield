@@ -1,17 +1,30 @@
 # AI Smart Shield devant une LiteLLM existante.
 # Les clients appellent http://aismartshield:4100/v1 au lieu de LiteLLM.
+# Mise en place pas à pas : docs/INTEGRATION.md
 services:
   aismartshield:
-    build: .
+    # Construit l'image depuis une version publiée du dépôt.
+    build:
+      context: https://github.com/Sympli250/aismartshield.git#v0.2.0
+      args:
+        VERSION: v0.2.0
+    image: aismartshield:v0.2.0
     restart: unless-stopped
     environment:
       AISS_UPSTREAM: "http://litellm:4000"
+      AISS_MODE: "audit"
       # Clé des empreintes du journal : gardez la même d'un démarrage à l'autre.
       AISS_HMAC_KEY: "${AISS_HMAC_KEY:?définissez AISS_HMAC_KEY}"
+      # Facultatif : écrit aussi le journal dans MongoDB.
+      # AISS_MONGO_URI: "mongodb://mongo:27017"
     volumes:
       - ./policy.yaml:/etc/aismartshield/policy.yaml:ro
     expose:
       - "4100"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     networks: [llm]
 
 networks:

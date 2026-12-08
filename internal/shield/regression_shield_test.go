@@ -20,6 +20,7 @@ type rig struct {
 	proxy    *httptest.Server
 	received []string
 	log      strings.Builder
+	srv      *Server
 }
 
 func setup(t *testing.T, policy string) *rig { return setupCT(t, policy, "application/json") }
@@ -42,6 +43,7 @@ func setupCT(t *testing.T, policy, replyCT string) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.srv = srv
 	r.proxy = httptest.NewServer(srv)
 	t.Cleanup(r.proxy.Close)
 	return r
@@ -175,6 +177,7 @@ func TestRegressionNoDoubleCountOnRoute(t *testing.T) {
 	body := "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"cle DB_PASSWORD=S3cretValue99\"}]}"
 	resp := r.send("/v1/chat/completions", "application/json", body)
 	resp.Body.Close()
+	settled(r.srv)
 	if n := strings.Count(r.log.String(), "\"type\":\"SECRET\""); n != 1 {
 		t.Errorf("le secret apparait %d fois dans le journal, attendu 1 :\n%s", n, r.log.String())
 	}

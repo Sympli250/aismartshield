@@ -1,6 +1,10 @@
 # AI Smart Shield : politique d'exemple.
 # Copiez ce fichier en policy.yaml et adaptez-le.
 
+# audit   : la politique est évaluée et journalisée, rien n'est modifié.
+# enforce : la politique est appliquée.
+mode: audit
+
 listen: ":4100"
 
 # Le service de modèles protégé : LiteLLM ou toute API compatible OpenAI.
@@ -8,6 +12,17 @@ upstream: "http://litellm:4000"
 
 # Si l'analyse échoue : closed refuse la requête, open la transmet et le note.
 fail_mode: closed
+
+# Journal : gardé en mémoire, écrit par lots. Sortie standard en lignes JSON,
+# et MongoDB si la variable AISS_MONGO_URI est définie.
+journal:
+  stdout: true
+  flush_seconds: 2
+  batch: 500
+  buffer: 10000
+  mongo_database: aismartshield
+  mongo_collection: dlp_events
+  retention_days: 365
 
 # Score minimal d'une détection (0 à 1).
 min_score: 0.6
