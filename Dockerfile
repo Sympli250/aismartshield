@@ -10,7 +10,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /aismartshield /aismartshield
 COPY policy.example.yaml /etc/aismartshield/policy.yaml
 ENV AISS_CONFIG=/etc/aismartshield/policy.yaml
-EXPOSE 4100
+EXPOSE 4100 4101
 USER nonroot
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 CMD ["/aismartshield", "healthcheck"]
 ENTRYPOINT ["/aismartshield"]

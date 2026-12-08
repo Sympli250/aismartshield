@@ -61,19 +61,21 @@ Ajoutez ce service à votre fichier Compose, sur le réseau de la LiteLLM.
 services:
   aismartshield:
     build:
-      context: https://github.com/Sympli250/aismartshield.git#v0.2.0
+      context: https://github.com/Sympli250/aismartshield.git#v0.3.0
       args:
-        VERSION: v0.2.0
-    image: aismartshield:v0.2.0
+        VERSION: v0.3.0
+    image: aismartshield:v0.3.0
     restart: unless-stopped
     environment:
       AISS_UPSTREAM: "http://litellm:4000"     # le service LiteLLM
       AISS_MODE: "audit"
       AISS_HMAC_KEY: "${AISS_HMAC_KEY}"         # openssl rand -hex 32
       # AISS_MONGO_URI: "mongodb://mongo:27017" # facultatif
+      AISS_ADMIN_KEY: "${AISS_ADMIN_KEY}"       # console ; openssl rand -hex 24
     volumes:
       - ./policy.yaml:/etc/aismartshield/policy.yaml:ro
     expose: ["4100"]
+    ports: ["127.0.0.1:4101:4101"]             # console, sur l'hôte seulement
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -81,10 +83,12 @@ services:
 ```
 
 Le port 4100 n'est pas publié sur l'hôte : seuls les conteneurs du réseau
-joignent le proxy.
+joignent le proxy. Le port 4101 de la console n'est ouvert que sur l'adresse
+locale de l'hôte.
 
 ```bash
 echo "AISS_HMAC_KEY=$(openssl rand -hex 32)" >> .env
+echo "AISS_ADMIN_KEY=$(openssl rand -hex 24)" >> .env
 docker compose up -d --build aismartshield
 docker compose ps aismartshield        # doit passer à « healthy »
 docker compose logs aismartshield      # « écoute sur :4100 … (mode audit) »
@@ -158,7 +162,21 @@ db.dlp_events.aggregate([{ $match: { event: "detection" } },
   { $group: { _id: { type: "$type", action: "$action" }, valeurs: { $sum: "$count" } } }])
 ```
 
-## 8. Plus tard : appliquer la politique
+## 8. Ouvrir la console
+
+La console écoute sur `127.0.0.1:4101` de l'hôte. Depuis votre poste, ouvrez
+un tunnel SSH puis `http://localhost:4101` :
+
+```bash
+ssh -L 4101:127.0.0.1:4101 utilisateur@serveur
+```
+
+La clé demandée est celle de `AISS_ADMIN_KEY`. Pour un accès permanent,
+placez la console derrière votre proxy inverse, en HTTPS et avec un contrôle
+d'accès : elle parle en HTTP et n'a qu'une clé. Ne publiez jamais le port
+4101 sur Internet.
+
+## 9. Plus tard : appliquer la politique
 
 Quand le journal ne montre plus de faux positifs gênants, passez
 `AISS_MODE` à `enforce` et redémarrez le proxy. Les blocages sont alors

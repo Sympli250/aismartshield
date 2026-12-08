@@ -129,9 +129,16 @@ type Journal struct {
 // StdoutOn reports whether events go to the standard output.
 func (j Journal) StdoutOn() bool { return j.Stdout == nil || *j.Stdout }
 
+// Console is the administration console. It starts only when the
+// environment variable AISS_ADMIN_KEY holds its key.
+type Console struct {
+	Listen string `yaml:"listen"` // default :4101
+}
+
 // Config is the whole policy file.
 type Config struct {
 	Mode            string               `yaml:"mode"` // audit (default) or enforce
+	Console         Console              `yaml:"console"`
 	Journal         Journal              `yaml:"journal"`
 	Listen          string               `yaml:"listen"`
 	Upstream        string               `yaml:"upstream"`
@@ -174,6 +181,12 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.Listen == "" {
 		c.Listen = ":4100"
+	}
+	if v := os.Getenv("AISS_CONSOLE_LISTEN"); v != "" {
+		c.Console.Listen = v
+	}
+	if c.Console.Listen == "" {
+		c.Console.Listen = ":4101"
 	}
 	if v := os.Getenv("AISS_MODE"); v != "" {
 		c.Mode = v

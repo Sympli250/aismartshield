@@ -44,6 +44,10 @@ func main() {
 	if len(key) == 0 {
 		log.Print("AISS_HMAC_KEY absente : les empreintes du journal changeront à chaque démarrage")
 	}
+	stores := []string{}
+	if cfg.Journal.StdoutOn() {
+		stores = append(stores, "sortie standard")
+	}
 	srv, err := shield.New(cfg, os.Stdout, key)
 	if err != nil {
 		log.Fatalf("démarrage : %v", err)
@@ -56,9 +60,29 @@ func main() {
 			log.Fatalf("journal MongoDB : %v", err)
 		}
 		srv.AddSink(sink)
+		stores = append(stores, "MongoDB")
 		log.Printf("journal : MongoDB %s.%s, rétention %d jours", cfg.Journal.MongoDatabase, cfg.Journal.MongoCollection, cfg.Journal.RetentionDays)
 	}
 	hs := &http.Server{Addr: cfg.Listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+
+	// The administration console has its own listener and needs a key.
+	var cs *http.Server
+	if admin := os.Getenv("AISS_ADMIN_KEY"); admin != "" {
+		if len(admin) < 16 {
+			log.Fatal("AISS_ADMIN_KEY : 16 caractères au moins")
+		}
+		console := srv.Console(shield.ConsoleOptions{Key: admin, Version: version, Stores: stores})
+		cs = &http.Server{Addr: cfg.Console.Listen, Handler: console, ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+		go func() {
+			log.Printf("console d'administration sur %s", cfg.Console.Listen)
+			if err := cs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("console : %v", err)
+			}
+		}()
+	} else {
+		log.Print("AISS_ADMIN_KEY absente : console d'administration désactivée")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -68,6 +92,9 @@ func main() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		if cs != nil {
+			_ = cs.Shutdown(shut)
+		}
 		if err := hs.Shutdown(shut); err != nil {
 			log.Printf("arrêt : %v", err)
 		}

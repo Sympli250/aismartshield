@@ -5,22 +5,27 @@ services:
   aismartshield:
     # Construit l'image depuis une version publiée du dépôt.
     build:
-      context: https://github.com/Sympli250/aismartshield.git#v0.2.0
+      context: https://github.com/Sympli250/aismartshield.git#v0.3.0
       args:
-        VERSION: v0.2.0
-    image: aismartshield:v0.2.0
+        VERSION: v0.3.0
+    image: aismartshield:v0.3.0
     restart: unless-stopped
     environment:
       AISS_UPSTREAM: "http://litellm:4000"
       AISS_MODE: "audit"
       # Clé des empreintes du journal : gardez la même d'un démarrage à l'autre.
       AISS_HMAC_KEY: "${AISS_HMAC_KEY:?définissez AISS_HMAC_KEY}"
+      # Console d'administration : démarre si la clé est définie.
+      AISS_ADMIN_KEY: "${AISS_ADMIN_KEY:-}"
       # Facultatif : écrit aussi le journal dans MongoDB.
       # AISS_MONGO_URI: "mongodb://mongo:27017"
     volumes:
       - ./policy.yaml:/etc/aismartshield/policy.yaml:ro
     expose:
       - "4100"
+    # Console : sur l'adresse locale de l'hôte seulement (tunnel SSH ou proxy inverse).
+    ports:
+      - "127.0.0.1:4101:4101"
     read_only: true
     cap_drop: [ALL]
     security_opt:

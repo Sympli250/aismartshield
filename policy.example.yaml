@@ -24,6 +24,10 @@ journal:
   mongo_collection: dlp_events
   retention_days: 365
 
+# Console d'administration : démarre si la variable AISS_ADMIN_KEY est définie.
+console:
+  listen: ":4101"
+
 # Score minimal d'une détection (0 à 1).
 min_score: 0.6
 

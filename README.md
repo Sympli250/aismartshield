@@ -54,6 +54,31 @@ Commencez en `audit` : le journal montre ce que chaque règle aurait fait
 avant de l'appliquer. Le mode se change dans le fichier (`mode: enforce`) ou
 par la variable `AISS_MODE`.
 
+## Console d'administration
+
+![Console d'AI Smart Shield](docs/console.png)
+
+Une console web est embarquée dans le binaire. Elle démarre quand la variable
+`AISS_ADMIN_KEY` contient sa clé (16 caractères au moins), sur un port à
+elle (`:4101`), distinct de celui du proxy.
+
+- **Tableau de bord** : latence ajoutée, appels, détections par catégorie, ce
+  que la politique ferait, processeur et mémoire du proxy, état du journal,
+  utilisateurs et modèles les plus actifs. Périodes de 5 minutes, 1 heure ou
+  24 heures.
+- **Journal** en direct, avec filtres, et le détail de chaque appel : durées
+  et détections.
+- **Politique** : la matrice des règles par catégorie et par zone, en lecture
+  seule.
+- **Testeur** : collez un texte, voyez ce qui est détecté et ce que la
+  politique en ferait. Le texte n'est ni journalisé ni conservé.
+
+La console ne montre jamais une valeur détectée, un terme du dictionnaire ni
+une clé. Ses chiffres sont gardés en mémoire : ils repartent de zéro au
+redémarrage, et le journal en direct garde les 5 000 derniers événements.
+Elle parle en HTTP : ne publiez pas son port, passez par un tunnel SSH ou un
+proxy inverse en HTTPS (voir [`docs/INTEGRATION.md`](docs/INTEGRATION.md)).
+
 ## Démarrage
 
 Il faut Go 1.27 ou plus récent (voir `go.mod`).
@@ -118,6 +143,8 @@ service de modèles s'il en a un à lui.
 | `AISS_UPSTREAM` | Service de modèles, remplace `upstream` |
 | `AISS_MODE` | `audit` ou `enforce`, remplace `mode` |
 | `AISS_HMAC_KEY` | Clé des empreintes du journal |
+| `AISS_ADMIN_KEY` | Clé de la console d'administration ; sans elle, la console ne démarre pas |
+| `AISS_CONSOLE_LISTEN` | Adresse d'écoute de la console (`:4101` par défaut) |
 | `AISS_MONGO_URI` | Si elle est définie, le journal est aussi écrit dans MongoDB |
 
 ## Fonctionnement
@@ -227,7 +254,11 @@ petit, et ses résultats ne valent que pour lui. Ajoutez-y vos cas.
 - Les termes du dictionnaire ignorent la casse des lettres sans accent
   seulement.
 - Pas encore de demande de confirmation à l'utilisateur, ni d'API
-  d'administration, ni d'interface graphique.
+  d'administration. La console est en lecture seule : la politique se
+  modifie dans le fichier.
+- La console lit la mémoire du proxy, pas la base : pas d'historique au-delà
+  de 24 heures ni après un redémarrage, et une seule clé pour tous les
+  administrateurs.
 - L'écriture dans MongoDB n'a pas encore été éprouvée en production.
 - L'en-tête `X-AISS-User` est cru tel quel, et `X-AISS-Instance` aussi pour
   une instance sans clé : déclarez `key_env` sur chaque instance (la clé est
